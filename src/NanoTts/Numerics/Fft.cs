@@ -73,6 +73,20 @@ internal sealed class Fft<T> where T : unmanaged, IFloatingPointIeee754<T>
         }
     }
 
+    /// <summary>The smallest 2^a 3^b 5^c ≥ n (Bluestein's convolution length).</summary>
+    internal static int Smooth(int n)
+    {
+        long best = (long)BitOperations.RoundUpToPowerOf2((uint)n);
+        for (long p5 = 1; p5 < best; p5 *= 5)
+            for (long p3 = p5; p3 < best; p3 *= 3)
+            {
+                long v = p3;
+                while (v < n) v *= 2;
+                if (v < best) best = v;
+            }
+        return (int)best;
+    }
+
     private static int[]? Factor(int n)
     {
         var f = new List<int>();
@@ -206,7 +220,7 @@ internal sealed class Fft<T> where T : unmanaged, IFloatingPointIeee754<T>
         ci = ar * bi + ai * br;
     }
 
-    /// <summary>Bluestein's chirp-z: a length-N DFT as a circular convolution of power-of-two length M ≥ 2N - 1.</summary>
+    /// <summary>Bluestein's chirp-z: a length-N DFT as a circular convolution of 5-smooth length M ≥ 2N - 1.</summary>
     private sealed class Bluestein
     {
         private readonly int _n, _m;
@@ -217,7 +231,7 @@ internal sealed class Fft<T> where T : unmanaged, IFloatingPointIeee754<T>
         public Bluestein(int n)
         {
             _n = n;
-            _m = (int)BitOperations.RoundUpToPowerOf2((uint)(2 * n - 1));
+            _m = Smooth(2 * n - 1);
             _inner = Get(_m);
             _chirp = new T[2 * n];
             for (int k = 0; k < n; k++)

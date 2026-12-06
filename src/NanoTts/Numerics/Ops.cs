@@ -154,17 +154,32 @@ internal static unsafe class Ops
     {
         int pad = k / 2;
         Span<float> tmp = n <= 2048 ? stackalloc float[n] : new float[n];
+        int inner = n - 2 * pad; // outputs whose window lies inside the row: summed as k shifted vector adds
         for (int r = 0; r < rows; r++)
         {
             var row = x.Slice(r * stride + c0, n);
-            for (int i = 0; i < n; i++)
+            if (inner > 0 && 2 * pad + 1 == k)
             {
-                int a = Math.Max(0, i - pad), b = Math.Min(n, i - pad + k);
-                float s = 0;
-                for (int j = a; j < b; j++) s += row[j];
-                tmp[i] = s / (b - a);
+                var mid = tmp.Slice(pad, inner);
+                row[..inner].CopyTo(mid);
+                for (int j = 1; j < k; j++) TensorPrimitives.Add(mid, row.Slice(j, inner), mid);
+                TensorPrimitives.Divide(mid, (float)k, mid);
+                for (int i = 0; i < pad; i++) tmp[i] = Edge(row, i, pad, k, n);
+                for (int i = n - pad; i < n; i++) tmp[i] = Edge(row, i, pad, k, n);
+            }
+            else
+            {
+                for (int i = 0; i < n; i++) tmp[i] = Edge(row, i, pad, k, n);
             }
             tmp.CopyTo(row);
+        }
+
+        static float Edge(ReadOnlySpan<float> row, int i, int pad, int k, int n)
+        {
+            int a = Math.Max(0, i - pad), b = Math.Min(n, i - pad + k);
+            float s = 0;
+            for (int j = a; j < b; j++) s += row[j];
+            return s / (b - a);
         }
     }
 

@@ -140,18 +140,29 @@ internal sealed class AttentionBlock
         _qkv.Forward(h.Span, qkv.Span, n);
         var q = qkv.Span;
         float scale = 1f / MathF.Sqrt(hd);
+        // per head, keys and values transposed to [hd, n]: a score row is hd vector updates of length n and an output
+        // row hd dot products of length n, instead of n² short dot products
+        using var kt = new Pooled<float>(hd * n);
+        using var vt = new Pooled<float>(hd * n);
+        var s = scores.Span[..n];
         for (int head = 0; head < Heads; head++)
         {
             int qo = head * hd, ko = d + head * hd, vo = 2 * d + head * hd;
+            for (int j = 0; j < n; j++)
+            {
+                var kj = q.Slice(j * 3 * d + ko, hd);
+                var vj = q.Slice(j * 3 * d + vo, hd);
+                for (int c = 0; c < hd; c++) { kt[c * n + j] = kj[c]; vt[c * n + j] = vj[c]; }
+            }
             for (int i = 0; i < n; i++)
             {
                 var qi = q.Slice(i * 3 * d + qo, hd);
-                var s = scores.Span;
-                for (int j = 0; j < n; j++) s[j] = TensorPrimitives.Dot(qi, q.Slice(j * 3 * d + ko, hd)) * scale;
+                s.Clear();
+                for (int c = 0; c < hd; c++) TensorPrimitives.MultiplyAdd(kt.Span.Slice(c * n, n), qi[c], s, s);
+                TensorPrimitives.Multiply(s, scale, s);
                 TensorPrimitives.SoftMax(s, s);
                 var o = att.Span.Slice(i * d + head * hd, hd);
-                o.Clear();
-                for (int j = 0; j < n; j++) TensorPrimitives.MultiplyAdd(q.Slice(j * 3 * d + vo, hd), s[j], o, o);
+                for (int c = 0; c < hd; c++) o[c] = TensorPrimitives.Dot(vt.Span.Slice(c * n, n), s);
             }
         }
         _out.Forward(att.Span, h.Span, n);

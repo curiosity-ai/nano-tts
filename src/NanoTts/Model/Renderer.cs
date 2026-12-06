@@ -1,4 +1,5 @@
 using System.Numerics.Tensors;
+using System.Runtime.Intrinsics;
 using NanoTts.Numerics;
 
 namespace NanoTts.Model;
@@ -144,17 +145,26 @@ internal sealed class Renderer
         using var f = new Pooled<float>(L);
         Upsample(f0, f.Span);
         trace?.Invoke("ren.f0_up", f.Span);
-        double phase = 0;
         const float nyquist = SampleRate / 2f;
-        for (int i = 0; i < L; i++)
+        const int C = 1024;
+        Span<float> theta = stackalloc float[C];
+        Span<float> harmonics = stackalloc float[C];
+        Span<float> gate = stackalloc float[C];
+        double phase = 0;
+        for (int i0 = 0; i0 < L; i0 += C)
         {
-            float fi = f[i];
-            bool voiced = fi > 10f;
-            float fv = voiced ? fi : 100f;
-            phase += (double)fv / SampleRate;
-            float theta = (float)(2 * Math.PI * (phase - Math.Floor(phase)));
-            float k = Math.Clamp(MathF.Floor(1f / fv * nyquist), 1f, 240f);
-            pulse[i] = voiced ? Dirichlet(theta, k) * 0.1f : 0f;
+            int n = Math.Min(C, L - i0);
+            for (int j = 0; j < n; j++)
+            {
+                float fi = f[i0 + j];
+                bool voiced = fi > 10f;
+                float fv = voiced ? fi : 100f;
+                phase += (double)fv / SampleRate;
+                theta[j] = (float)(2 * Math.PI * (phase - Math.Floor(phase)));
+                harmonics[j] = Math.Clamp(MathF.Floor(1f / fv * nyquist), 1f, 240f);
+                gate[j] = voiced ? 0.1f : 0f;
+            }
+            Dirichlet(theta[..n], harmonics[..n], gate[..n], pulse.Slice(i0, n));
         }
         trace?.Invoke("ren.pulse", pulse[..L]);
 
@@ -163,39 +173,185 @@ internal sealed class Renderer
 
         if (_c.Creak <= 0) { creak[..L].Clear(); return; }
         using var jitter = new Pooled<float>(L);
-        CreakJitter(jitter.Span);
-        trace?.Invoke("ren.jitter", jitter.Span);
+        var jit = jitter.Span[..L];
+        CreakJitter(jit);
+        trace?.Invoke("ren.jitter", jit);
         double ss = 0;
-        foreach (var v in jitter.Span) ss += (double)v * v;
+        foreach (var v in jit) ss += (double)v * v;
         float rms = (float)Math.Sqrt(ss / L);
         float denom = rms + 1e-9f;
+        // fc = rate · 2^(cents / 1200), cents = x · 300 / (rms + 1e-9), in place
+        TensorPrimitives.Multiply(jit, 300f, jit);
+        TensorPrimitives.Divide(jit, denom, jit);
+        TensorPrimitives.Divide(jit, 1200f, jit);
+        TensorPrimitives.Exp2(jit, jit);
+        TensorPrimitives.Multiply(jit, _c.Creak, jit);
         phase = 0;
-        for (int i = 0; i < L; i++)
+        for (int i0 = 0; i0 < L; i0 += C)
         {
-            bool un = f[i] <= 10f;
-            float cents = jitter[i] * 300f / denom;
-            float fc = _c.Creak * float.Exp2(cents / 1200f);
-            phase += (double)(un ? fc : 0f) / SampleRate;
-            if (!un) { creak[i] = 0f; continue; }
-            float theta = (float)(2 * Math.PI * (phase - Math.Floor(phase)));
-            float k = Math.Clamp(MathF.Floor(1f / fc * _c.CreakHi), 1f, 240f);
-            creak[i] = Dirichlet(theta, k) * 0.1f;
+            int n = Math.Min(C, L - i0);
+            for (int j = 0; j < n; j++)
+            {
+                bool un = f[i0 + j] <= 10f;
+                float fc = jit[i0 + j];
+                phase += (double)(un ? fc : 0f) / SampleRate;
+                theta[j] = (float)(2 * Math.PI * (phase - Math.Floor(phase)));
+                harmonics[j] = Math.Clamp(MathF.Floor(1f / fc * _c.CreakHi), 1f, 240f);
+                gate[j] = un ? 0.1f : 0f;
+            }
+            Dirichlet(theta[..n], harmonics[..n], gate[..n], creak.Slice(i0, n));
         }
         trace?.Invoke("ren.creak", creak[..L]);
     }
 
+    /// <summary>gate · Σ_{k=1..K} cos(kθ) in closed form, 8 samples at a time (K where sin(θ/2) is tiny).</summary>
+    private static void Dirichlet(ReadOnlySpan<float> theta, ReadOnlySpan<float> k, ReadOnlySpan<float> gate, Span<float> y)
+    {
+        int i = 0, n = theta.Length;
+        var halfV = Vector256.Create(0.5f); var two = Vector256.Create(2f); var tiny = Vector256.Create(1e-3f);
+        for (; i + 8 <= n; i += 8)
+        {
+            var t = Vector256.Create<float>(theta.Slice(i, 8));
+            var kk = Vector256.Create<float>(k.Slice(i, 8));
+            var h = Vector256.Sin(t / two);
+            var near = Vector256.LessThan(Vector256.Abs(h), tiny);
+            var d = Vector256.Sin((kk + halfV) * t) / (two * Vector256.ConditionalSelect(near, Vector256<float>.One, h)) - halfV;
+            (Vector256.ConditionalSelect(near, kk, d) * Vector256.Create<float>(gate.Slice(i, 8))).CopyTo(y.Slice(i, 8));
+        }
+        for (; i < n; i++) y[i] = gate[i] == 0f ? 0f : Dirichlet(theta[i], k[i]) * gate[i];
+    }
+
     /// <summary>creak_jitter: torch.randn(L) seeded with 1, low-passed to 25 Hz through rfft / irfft.</summary>
+    /// <remarks>Only the K = 25 L / 24000 + 1 lowest bins survive, so with L = R F (F ≥ K, chosen by cost) the
+    /// transforms split exactly: X_k = Σ_r e^{-2πi kr/L} DFT_F(x[R m + r])_k, and back, x[R m + r] = Re IDFT_F(c_k X_k
+    /// e^{2πi kr/L})_m / L. That is R transforms of length F (batched one per SIMD lane) and R K twiddles instead of
+    /// two transforms of length L.</remarks>
     public static void CreakJitter(Span<float> x, double bandwidth = 25.0)
     {
         int L = x.Length;
         new TorchRandom(1).Normal(x);
+        int keep = (int)(bandwidth * L / SampleRate) + 1;
+        int F = JitterSplit(L, keep), R = F == 0 ? 0 : L / F;
+        if (F == 0) { CreakJitterDirect(x, keep); return; }
+
+        LowPassSplit<float>(x, F, keep);
+    }
+
+    /// <summary>The split low-pass in precision T (float: 8 lanes; torch itself transforms in float32).</summary>
+    private static void LowPassSplit<T>(Span<float> x, int F, int keep) where T : unmanaged, System.Numerics.IFloatingPointIeee754<T>
+    {
+        int L = x.Length, R = L / F;
+        int W = BatchFft<T>.Lanes, G = (R + W - 1) / W;
+        var fft = BatchFft<T>.Get(F);
+        using var buf = new Pooled<T>((2 * F + fft.ScratchLength) * W);
+        using var acc = new Pooled<double>(2 * keep);
+        var v = System.Runtime.InteropServices.MemoryMarshal.Cast<T, System.Numerics.Vector<T>>(buf.Span);
+        var pr = v[..F]; var pi = v.Slice(F, F); var scratch = v[(2 * F)..];
+        var sr = System.Runtime.InteropServices.MemoryMarshal.Cast<System.Numerics.Vector<T>, T>(pr);
+        var si = System.Runtime.InteropServices.MemoryMarshal.Cast<System.Numerics.Vector<T>, T>(pi);
+        var Xr = acc.Span[..keep]; var Xi = acc.Span.Slice(keep, keep);
+        Xr.Clear(); Xi.Clear();
+
+        // forward: R real sequences x[R m + r], m < F, one per lane
+        for (int g = 0; g < G; g++)
+        {
+            for (int l = 0; l < W; l++)
+            {
+                int r = g * W + l;
+                if (r < R) for (int m = 0; m < F; m++) sr[m * W + l] = T.CreateTruncating(x[R * m + r]);
+                else for (int m = 0; m < F; m++) sr[m * W + l] = T.Zero;
+            }
+            pi.Clear();
+            fft.Forward(pr, pi, scratch);
+            for (int l = 0; l < W && g * W + l < R; l++)
+            {
+                int r = g * W + l;
+                (double sn, double cs) = Math.SinCos(-2 * Math.PI * r / L);
+                double wr = 1, wi = 0; // e^{-2πi k r / L}, k = 0, 1, ...
+                for (int k = 0; k < keep; k++)
+                {
+                    double a = double.CreateTruncating(sr[k * W + l]), b = double.CreateTruncating(si[k * W + l]);
+                    Xr[k] += a * wr - b * wi;
+                    Xi[k] += a * wi + b * wr;
+                    double t = wr * cs - wi * sn;
+                    wi = wr * sn + wi * cs;
+                    wr = t;
+                }
+            }
+        }
+        // inverse: irfft of the kept bins (DC's imaginary part ignored, the others counted twice)
+        Xi[0] = 0;
+        for (int g = 0; g < G; g++)
+        {
+            pr.Clear(); pi.Clear();
+            for (int l = 0; l < W && g * W + l < R; l++)
+            {
+                int r = g * W + l;
+                (double sn, double cs) = Math.SinCos(2 * Math.PI * r / L);
+                double wr = 1, wi = 0;
+                for (int k = 0; k < keep; k++)
+                {
+                    double c = k == 0 ? 1 : 2;
+                    sr[k * W + l] = T.CreateTruncating(c * (Xr[k] * wr - Xi[k] * wi));
+                    si[k * W + l] = T.CreateTruncating(c * (Xr[k] * wi + Xi[k] * wr));
+                    double t = wr * cs - wi * sn;
+                    wi = wr * sn + wi * cs;
+                    wr = t;
+                }
+            }
+            fft.Inverse(pr, pi, scratch);
+            double inv = 1.0 / L;
+            for (int l = 0; l < W && g * W + l < R; l++)
+            {
+                int r = g * W + l;
+                for (int m = 0; m < F; m++) x[R * m + r] = (float)(double.CreateTruncating(sr[m * W + l]) * inv);
+            }
+        }
+    }
+
+    /// <summary>The length F (a divisor of L, at least keep) whose split costs least: R = L / F batched transforms of
+    /// length F plus R · keep twiddles. 0 when no split applies.</summary>
+    internal static int JitterSplit(int L, int keep)
+    {
+        if (2 * (keep - 1) >= L) return 0;
+        int W = BatchFft<float>.Lanes, best = 0;
+        double bestCost = double.MaxValue;
+        for (int d = 1; (long)d * d <= L; d++)
+        {
+            if (L % d != 0) continue;
+            foreach (int f in (ReadOnlySpan<int>)[d, L / d])
+            {
+                if (f < keep) continue;
+                int r = L / f;
+                double cost = 2.0 * ((r + W - 1) / W) * f * PerElement(f) + 2.0 * r * keep;
+                if (cost < bestCost) { bestCost = cost; best = f; }
+            }
+        }
+        return best;
+
+        static double PerElement(int n)
+        {
+            double c = 0;
+            int m = n;
+            while (m % 4 == 0) { c += 2.0; m /= 4; }
+            while (m % 2 == 0) { c += 1.2; m /= 2; }
+            for (int p = 3; p <= Fft<double>.MaxRadix && m > 1; p += 2)
+                while (m % p == 0) { c += p switch { 3 => 1.5, 5 => 2.0, _ => 0.9 * p }; m /= p; }
+            if (m == 1) return c;
+            int M = Fft<double>.Smooth(2 * n - 1);
+            return 2 + 2 * PerElement(M) * M / n;
+        }
+    }
+
+    private static void CreakJitterDirect(Span<float> x, int keep)
+    {
+        int L = x.Length;
         var fft = RealFft<double>.Get(L);
         using var d = new Pooled<double>(L);
         using var spec = new Pooled<double>(2 * fft.Bins);
         using var scratch = new Pooled<double>(fft.ScratchLength);
         for (int i = 0; i < L; i++) d[i] = x[i];
         fft.Forward(d.Span, spec.Span, scratch.Span);
-        int keep = (int)(bandwidth * L / SampleRate) + 1;
         if (keep < fft.Bins) spec.Span[(2 * keep)..].Clear();
         fft.Inverse(spec.Span, d.Span, scratch.Span);
         for (int i = 0; i < L; i++) x[i] = (float)d[i];
@@ -260,50 +416,66 @@ internal sealed class Renderer
         int Q = Noise.Frames(L);
         int i0 = (int)(2000L * Harmonic.N / SampleRate);
         if (_c.HarmFSmooth > 1) Ops.PoolColumns(head, T, H, i0, hb - i0, _c.HarmFSmooth);
+        float invH = 1f / _hScale;
         for (int t = 0; t < T; t++)
         {
             var row = head.Slice(t * H, H);
             var r = hr.Slice(t * hb, hb);
             var m = hi.Slice(t * hb, hb);
-            for (int k = 0; k < hb; k++)
+            int k = 0;
+            var eight = Vector256.Create(8f); var three = Vector256.Create(3f); var vInvH = Vector256.Create(invH);
+            for (; k + 8 <= hb; k += 8)
             {
-                float gh = MathF.Exp(MathF.Min(row[k], 8f) - 3f) / _hScale;
-                float c = MathF.Cos(row[hb + k]), s = MathF.Sin(row[hb + k]);
+                var gh = Vector256.Exp(Vector256.Min(Vector256.Create<float>(row.Slice(k, 8)), eight) - three) * vInvH;
+                var (sn, cs) = Vector256.SinCos(Vector256.Create<float>(row.Slice(hb + k, 8)));
+                var a = Vector256.Create<float>(r.Slice(k, 8)); var b = Vector256.Create<float>(m.Slice(k, 8));
+                (gh * (a * cs - b * sn)).CopyTo(r.Slice(k, 8));
+                (gh * (a * sn + b * cs)).CopyTo(m.Slice(k, 8));
+            }
+            for (; k < hb; k++)
+            {
+                float gh = MathF.Exp(MathF.Min(row[k], 8f) - 3f) * invH;
+                (float sn, float cs) = MathF.SinCos(row[hb + k]);
                 float a = r[k], b = m[k];
-                r[k] = gh * (a * c - b * s);
-                m[k] = gh * (a * s + b * c);
+                r[k] = gh * (a * cs - b * sn);
+                m[k] = gh * (a * sn + b * cs);
             }
         }
 
+        trace?.Invoke("ren.harm_rotated", hr[..(T * hb)]);
         // noise gains: [T, sub, 61] laid out as sub-steps in time, offset by sub/2
         using var lg = new Pooled<float>(Q * nb);
+        var g = lg.Span[..(Q * nb)];
         for (int q = 0; q < Q; q++)
         {
             int u = q + _sub / 2, t = u / _sub, j = u % _sub;
-            var src = head.Slice(t * H + 2 * hb + j * nb, nb);
-            var dst = lg.Span.Slice(q * nb, nb);
-            for (int k = 0; k < nb; k++) dst[k] = MathF.Exp(MathF.Min(src[k], 8f) - 3f) / _nScale;
+            head.Slice(t * H + 2 * hb + j * nb, nb).CopyTo(g.Slice(q * nb, nb));
         }
+        TensorPrimitives.Min(g, 8f, g);
+        TensorPrimitives.Subtract(g, 3f, g);
+        TensorPrimitives.Exp(g, g);
+        TensorPrimitives.Multiply(g, 1f / _nScale, g);
+        trace?.Invoke("ren.noise_gain", g);
         if (_c.NoiseSharpen is { Length: 4 } sh)
         {
             float alpha = sh[0], lo = sh[1];
             int width = (int)sh[2], fr = (int)sh[3];
-            var g = lg.Span;
-            for (int i = 0; i < g.Length; i++) g[i] = MathF.Log(g[i] + 1e-12f);
+            TensorPrimitives.Add(g, 1e-12f, g);
+            TensorPrimitives.Log(g, g);
             using var dd = new Pooled<float>(Q * nb);
             g.CopyTo(dd.Span);
             Ops.PoolColumns(dd.Span, Q, nb, 0, nb, width);
-            TensorPrimitives.Subtract(g, dd.Span, dd.Span);       // d = lg - pool_freq(lg)
+            TensorPrimitives.Subtract(g, dd.Span[..(Q * nb)], dd.Span[..(Q * nb)]);       // d = lg - pool_freq(lg)
             using var dp = new Pooled<float>(Q * nb);
             if (fr > 1) Ops.PoolRows(dd.Span, dp.Span, Q, nb, fr); else dd.Span.CopyTo(dp.Span);
             int on = 0;
             while (on < nb && on * SampleRate / (float)Noise.N < lo) on++;
             for (int q = 0; q < Q; q++)
-                for (int k = 0; k < nb; k++)
-                {
-                    int i = q * nb + k;
-                    g[i] = MathF.Exp(g[i] + (k >= on ? (alpha - 1f) * dp[i] : 0f));
-                }
+            {
+                var gr = g.Slice(q * nb + on, nb - on);
+                TensorPrimitives.MultiplyAdd(dp.Span.Slice(q * nb + on, nb - on), alpha - 1f, gr, gr);
+            }
+            TensorPrimitives.Exp(g, g);
         }
         trace?.Invoke("ren.g", lg.Span);
         TensorPrimitives.Multiply(nr[..(Q * nb)], lg.Span, nr[..(Q * nb)]);
