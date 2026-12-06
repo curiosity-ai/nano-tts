@@ -27,7 +27,8 @@ public sealed class Voice
     /// <summary>The style row for an input of <paramref name="idsLength"/> ids (boundary tokens included).</summary>
     public ReadOnlySpan<float> StyleFor(int idsLength)
     {
-        int row = Math.Clamp(idsLength - 3, 0, Rows - 1);
+        int row = Math.Min(idsLength - 3, Rows - 1);
+        if (row < 0) row = Math.Max(row + Rows, 0); // Kokoro indexes pack[len(ids) - 3]: negative counts from the end
         return Table.AsSpan(row * StyleDim, StyleDim);
     }
 

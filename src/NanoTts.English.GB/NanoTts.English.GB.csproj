@@ -1,0 +1,36 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>NanoTts.English.GB</PackageId>
+    <IsPackable>true</IsPackable>
+    <Description>British English for NanoTts: misaki's British lexicon, espeak-ng's precomputed British pronunciations and Kokoro-82M's British voices (bf_emma, bf_isabella, bm_george, bm_fable and the other British voices).</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591;CS1573</NoWarn>
+    <_NanoTtsVoices>$(BaseIntermediateOutputPath)voices-gb.safetensors</_NanoTtsVoices>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\NanoTts.English\NanoTts.English.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <NanoTtsData Include="frontend/lexicon-gb.tsv.gz" Sha256="ba3f1be6bd99371d3bcd963d838ffe4f2b6b2d345e286127cb9d21b51acdf3e1" LogicalName="NanoTts.English.GB.lexicon.tsv.gz" />
+    <NanoTtsData Include="frontend/espeak-gb.tsv.gz" Sha256="0b739a978f9982050e8f64ce7bad038710006d86b3d4f135547e31a9af4a75e2" LogicalName="NanoTts.English.GB.espeak.tsv.gz" />
+    <None Include="$(NanoTtsRoot)README.md" Pack="true" PackagePath="\" />
+    <None Include="$(NanoTtsRoot)LICENSE" Pack="true" PackagePath="\" />
+    <None Include="$(NanoTtsRoot)THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <Import Project="$(NanoTtsRoot)build/NanoTts.Data.targets" />
+
+  <!-- Only this accent's voices are shipped. voices.safetensors is fetched by NanoTts.csproj, built as a reference first. -->
+  <Target Name="NanoTtsVoices" AfterTargets="ResolveProjectReferences" BeforeTargets="PrepareResources"
+          Inputs="$(NanoTtsDataDir)voices.safetensors" Outputs="$(_NanoTtsVoices)">
+    <NanoTtsSelectVoices Source="$(NanoTtsDataDir)voices.safetensors" Destination="$(_NanoTtsVoices)" Prefixes="bf_;bm_" />
+  </Target>
+  <Target Name="NanoTtsEmbedVoices" AfterTargets="NanoTtsVoices" BeforeTargets="PrepareResources">
+    <ItemGroup>
+      <EmbeddedResource Include="$(_NanoTtsVoices)" LogicalName="NanoTts.English.GB.voices.safetensors" />
+    </ItemGroup>
+  </Target>
+</Project>

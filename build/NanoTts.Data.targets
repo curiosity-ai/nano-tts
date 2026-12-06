@@ -32,22 +32,29 @@
       <Using Namespace="System.IO" />
       <Using Namespace="System.Linq" />
       <Using Namespace="System.Text" />
-      <Using Namespace="System.Text.Json" />
+      <Using Namespace="System.Text.RegularExpressions" />
       <Code Type="Fragment" Language="cs"><![CDATA[
         var bytes = File.ReadAllBytes(Source);
         long n = BitConverter.ToInt64(bytes, 0);
-        var header = JsonDocument.Parse(Encoding.UTF8.GetString(bytes, 8, (int)n)).RootElement;
-        var prefixes = Prefixes.Split(';', StringSplitOptions.RemoveEmptyEntries);
+        string json = Encoding.UTF8.GetString(bytes, 8, (int)n);
+        var prefixes = Prefixes.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
+        // Header entries: "name":{"dtype":"F32","shape":[510,256],"data_offsets":[a,b]} (keys in any order).
+        var entries = Regex.Matches(json, "\"([^\"]+)\"\\s*:\\s*\\{([^{}]*)\\}")
+            .Cast<Match>().Where(m => m.Groups[1].Value != "__metadata__")
+            .Select(m => new {
+                Name = m.Groups[1].Value,
+                Dtype = Regex.Match(m.Groups[2].Value, "\"dtype\"\\s*:\\s*\"([^\"]+)\"").Groups[1].Value,
+                Shape = Regex.Replace(Regex.Match(m.Groups[2].Value, "\"shape\"\\s*:\\s*\\[([^\\]]*)\\]").Groups[1].Value, "\\s", ""),
+                Offsets = Regex.Match(m.Groups[2].Value, "\"data_offsets\"\\s*:\\s*\\[\\s*(\\d+)\\s*,\\s*(\\d+)\\s*\\]") })
+            .OrderBy(e => e.Name, StringComparer.Ordinal).ToList();
         var sb = new StringBuilder("{");
         var data = new MemoryStream();
-        foreach (var p in header.EnumerateObject().OrderBy(p => p.Name, StringComparer.Ordinal))
+        foreach (var e in entries)
         {
-            if (p.Name == "__metadata__" || !prefixes.Any(x => p.Name.StartsWith(x, StringComparison.Ordinal))) continue;
-            var off = p.Value.GetProperty("data_offsets");
-            long a = off[0].GetInt64(), b = off[1].GetInt64();
-            var shape = string.Join(",", p.Value.GetProperty("shape").EnumerateArray().Select(x => x.GetInt64().ToString()));
+            if (!prefixes.Any(x => e.Name.StartsWith(x, StringComparison.Ordinal))) continue;
+            long a = long.Parse(e.Offsets.Groups[1].Value), b = long.Parse(e.Offsets.Groups[2].Value);
             if (sb.Length > 1) sb.Append(',');
-            sb.Append($"\"{p.Name}\":{{\"dtype\":\"{p.Value.GetProperty("dtype").GetString()}\",\"shape\":[{shape}],\"data_offsets\":[{data.Length},{data.Length + b - a}]}}");
+            sb.Append("\"" + e.Name + "\":{\"dtype\":\"" + e.Dtype + "\",\"shape\":[" + e.Shape + "],\"data_offsets\":[" + data.Length + "," + (data.Length + b - a) + "]}");
             data.Write(bytes, (int)(8 + n + a), (int)(b - a));
         }
         sb.Append('}');

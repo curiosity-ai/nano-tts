@@ -13,6 +13,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\NanoTts\NanoTts.csproj" />
+    <ProjectReference Include="..\..\src\NanoTts.English.US\NanoTts.English.US.csproj" />
+    <ProjectReference Include="..\..\src\NanoTts.English.GB\NanoTts.English.GB.csproj" />
   </ItemGroup>
 
   <ItemGroup>
