@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\NanoTts.English.US\NanoTts.English.US.csproj" />
+    <ProjectReference Include="..\..\src\NanoTts.English.GB\NanoTts.English.GB.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,30 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <NanoTtsRoot>$(MSBuildThisFileDirectory)</NanoTtsRoot>
+
+    <!-- The upstream model, pinned: https://huggingface.co/drmhse/nano-edge-tts-standalone -->
+    <NanoTtsHfRepo>drmhse/nano-edge-tts-standalone</NanoTtsHfRepo>
+    <NanoTtsHfRevision>74ec0d16e3271ff5db552502651ce0b98c6fe6a1</NanoTtsHfRevision>
+    <NanoTtsDataDir>$(NanoTtsRoot)artifacts/hf/$(NanoTtsHfRevision)/</NanoTtsDataDir>
+
+    <!-- NuGet metadata shared by every package -->
+    <Company>Curiosity GmbH</Company>
+    <Authors>Curiosity GmbH</Authors>
+    <Copyright>(c) Copyright Curiosity GmbH. Model and data by drmhse (nano-edge-tts-standalone) and hexgrad (Kokoro-82M).</Copyright>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/curiosity-ai/nano-tts</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/curiosity-ai/nano-tts</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <PackageRequireLicenseAcceptance>false</PackageRequireLicenseAcceptance>
+    <PackageTags>tts;text-to-speech;speech;kokoro;nano-tts;onnx-free;pure-csharp</PackageTags>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+</Project>

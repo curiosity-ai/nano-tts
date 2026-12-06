@@ -1,0 +1,72 @@
+<Project>
+  <!--
+    Downloads the pinned upstream files a project embeds (items NanoTtsData, Include = path in the Hugging Face repository,
+    Sha256 = expected hash), checks their hashes and embeds them under the LogicalName given.
+    The files are cached in artifacts/hf/<revision>/ so they are downloaded once per clone.
+  -->
+  <Target Name="NanoTtsDownloadData" BeforeTargets="PrepareForBuild;_GenerateResourcesForEmbedding;BeforeBuild"
+          Condition="'@(NanoTtsData)' != ''">
+    <ItemGroup>
+      <_NanoTtsMissing Include="@(NanoTtsData)" Condition="!Exists('$(NanoTtsDataDir)%(Identity)')" />
+    </ItemGroup>
+    <DownloadFile Condition="'@(_NanoTtsMissing)' != ''"
+                  SourceUrl="https://huggingface.co/$(NanoTtsHfRepo)/resolve/$(NanoTtsHfRevision)/%(_NanoTtsMissing.Identity)"
+                  DestinationFolder="$(NanoTtsDataDir)$([System.IO.Path]::GetDirectoryName('%(_NanoTtsMissing.Identity)'))"
+                  Retries="4" RetryDelayMilliseconds="2000" />
+    <VerifyFileHash File="$(NanoTtsDataDir)%(NanoTtsData.Identity)" Hash="%(NanoTtsData.Sha256)" Algorithm="SHA256" />
+    <ItemGroup>
+      <EmbeddedResource Include="$(NanoTtsDataDir)%(NanoTtsData.Identity)" LogicalName="%(NanoTtsData.LogicalName)"
+                        Condition="'%(NanoTtsData.Embed)' != 'false'" />
+    </ItemGroup>
+  </Target>
+
+  <!-- Writes a safetensors file holding only the voices whose name starts with one of Prefixes. -->
+  <UsingTask TaskName="NanoTtsSelectVoices" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
+    <ParameterGroup>
+      <Source ParameterType="System.String" Required="true" />
+      <Destination ParameterType="System.String" Required="true" />
+      <Prefixes ParameterType="System.String" Required="true" />
+    </ParameterGroup>
+    <Task>
+      <Using Namespace="System" />
+      <Using Namespace="System.IO" />
+      <Using Namespace="System.Linq" />
+      <Using Namespace="System.Text" />
+      <Using Namespace="System.Text.RegularExpressions" />
+      <Code Type="Fragment" Language="cs"><![CDATA[
+        var bytes = File.ReadAllBytes(Source);
+        long n = BitConverter.ToInt64(bytes, 0);
+        string json = Encoding.UTF8.GetString(bytes, 8, (int)n);
+        var prefixes = Prefixes.Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries);
+        // Header entries: "name":{"dtype":"F32","shape":[510,256],"data_offsets":[a,b]} (keys in any order).
+        var entries = Regex.Matches(json, "\"([^\"]+)\"\\s*:\\s*\\{([^{}]*)\\}")
+            .Cast<Match>().Where(m => m.Groups[1].Value != "__metadata__")
+            .Select(m => new {
+                Name = m.Groups[1].Value,
+                Dtype = Regex.Match(m.Groups[2].Value, "\"dtype\"\\s*:\\s*\"([^\"]+)\"").Groups[1].Value,
+                Shape = Regex.Replace(Regex.Match(m.Groups[2].Value, "\"shape\"\\s*:\\s*\\[([^\\]]*)\\]").Groups[1].Value, "\\s", ""),
+                Offsets = Regex.Match(m.Groups[2].Value, "\"data_offsets\"\\s*:\\s*\\[\\s*(\\d+)\\s*,\\s*(\\d+)\\s*\\]") })
+            .OrderBy(e => e.Name, StringComparer.Ordinal).ToList();
+        var sb = new StringBuilder("{");
+        var data = new MemoryStream();
+        foreach (var e in entries)
+        {
+            if (!prefixes.Any(x => e.Name.StartsWith(x, StringComparison.Ordinal))) continue;
+            long a = long.Parse(e.Offsets.Groups[1].Value), b = long.Parse(e.Offsets.Groups[2].Value);
+            if (sb.Length > 1) sb.Append(',');
+            sb.Append("\"" + e.Name + "\":{\"dtype\":\"" + e.Dtype + "\",\"shape\":[" + e.Shape + "],\"data_offsets\":[" + data.Length + "," + (data.Length + b - a) + "]}");
+            data.Write(bytes, (int)(8 + n + a), (int)(b - a));
+        }
+        sb.Append('}');
+        while ((sb.Length % 8) != 0) sb.Append(' ');
+        var h = Encoding.UTF8.GetBytes(sb.ToString());
+        Directory.CreateDirectory(Path.GetDirectoryName(Destination));
+        using var f = File.Create(Destination);
+        f.Write(BitConverter.GetBytes((long)h.Length), 0, 8);
+        f.Write(h, 0, h.Length);
+        data.Position = 0;
+        data.CopyTo(f);
+      ]]></Code>
+    </Task>
+  </UsingTask>
+</Project>

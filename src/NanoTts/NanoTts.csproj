@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <PackageId>NanoTts</PackageId>
+    <IsPackable>true</IsPackable>
+    <Description>Pure C# port of nano-edge-tts-standalone (3.27M-parameter text to speech distilled from Kokoro-82M): the model, its signal processing and Kokoro's voices interface. No native dependencies, no ONNX. Add a language package (for example NanoTts.English.US) to speak text.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1591;CS1573</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="System.Numerics.Tensors" Version="11.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="NanoTts.Tests" />
+    <InternalsVisibleTo Include="NanoTts.English" />
+    <InternalsVisibleTo Include="NanoTts.Benchmarks" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <NanoTtsData Include="nano-tts.safetensors" Sha256="59116c8a59989908812531a3a20fc7922d709538f269120a27da07eaafb9158f" LogicalName="NanoTts.nano-tts.safetensors" />
+    <NanoTtsData Include="config.json" Sha256="07a427c064a8ccec23c6b6a310a40dc39f7ad26f61e1a5653796358a670fa590" LogicalName="NanoTts.config.json" />
+    <!-- Fetched here, before the accent packages that each embed a part of it build in parallel. -->
+    <NanoTtsData Include="voices.safetensors" Sha256="792976381ed89db1102fd8e07dd925d5225ec0689bec01ce4805b949b24c795c" Embed="false" />
+    <None Include="$(NanoTtsRoot)README.md" Pack="true" PackagePath="\" />
+    <None Include="$(NanoTtsRoot)LICENSE" Pack="true" PackagePath="\" />
+    <None Include="$(NanoTtsRoot)THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <Import Project="$(NanoTtsRoot)build/NanoTts.Data.targets" />
+</Project>
