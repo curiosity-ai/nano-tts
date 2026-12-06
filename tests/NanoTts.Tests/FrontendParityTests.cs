@@ -134,3 +134,32 @@ public sealed class FrontendParityTests
         Assert.IsEmpty(fails, $"{fails.Count} failures:\n" + string.Join("\n", fails));
     }
 }
+
+/// <summary>A paragraph over 510 phonemes, split where KPipeline's waterfall splits it (reference: nano_frontend.py).</summary>
+[TestClass]
+public sealed class ChunkingTests
+{
+    [TestMethod]
+    [DataRow('a')]
+    [DataRow('b')]
+    public void LongParagraph_SplitsAsReference(char accent)
+    {
+        var r = JsonDocument.Parse(File.ReadAllBytes(Fixtures.Dir("frontend", "long.json"))).RootElement;
+        var want = r.GetProperty(accent.ToString()).EnumerateArray().Select(x => x.GetString()).ToList();
+        var lang = accent == 'a' ? AmericanEnglish.Language : BritishEnglish.Language;
+        var got = lang.Phonemize(r.GetProperty("text").GetString()!).Select(c => c.Phonemes).ToList();
+        CollectionAssert.AreEqual(want, got);
+        Assert.IsTrue(got.All(p => p.Length <= 510));
+    }
+
+    [TestMethod]
+    public void ConcurrentCalls_GiveTheSameAudio()
+    {
+        var tts = new TextToSpeech(AmericanEnglish.Language);
+        string[] texts = ["One, two, three.", "The weather is lovely today!", "Is it nine?", "Hello from a very small model."];
+        var expected = texts.Select(t => tts.Speak(t)).ToArray();
+        var got = new float[texts.Length * 4][];
+        Parallel.For(0, got.Length, i => got[i] = tts.Speak(texts[i % texts.Length]));
+        for (int i = 0; i < got.Length; i++) CollectionAssert.AreEqual(expected[i % texts.Length], got[i]);
+    }
+}
