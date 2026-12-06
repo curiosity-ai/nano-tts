@@ -3,11 +3,11 @@ using NanoTts;
 using NanoTts.English;
 using NanoTts.Text;
 
-// nanotts "Hello world." [-v af_heart] [-o out.wav] [-s 1.0] [--seed 0] [--phonemes] [--voices]
+// nanotts "Hello world." [-v af_heart] [-o out.wav] [-s 1.0] [--seed 0] [--phonemes] [--voices] [--stream]
 string? text = null, voice = null, output = "out.wav";
 float speed = 1f;
 ulong seed = 0;
-bool phonemesOnly = false, listVoices = false;
+bool phonemesOnly = false, listVoices = false, stream = false;
 for (int i = 0; i < args.Length; i++)
 {
     switch (args[i])
@@ -17,6 +17,7 @@ for (int i = 0; i < args.Length; i++)
         case "-s" or "--speed": speed = float.Parse(args[++i], System.Globalization.CultureInfo.InvariantCulture); break;
         case "--seed": seed = ulong.Parse(args[++i]); break;
         case "--phonemes": phonemesOnly = true; break;
+        case "--stream": stream = true; break;
         case "--voices": listVoices = true; break;
         case "-h" or "--help": text = null; i = args.Length; break;
         case "-": text = Console.In.ReadToEnd(); break;
@@ -32,7 +33,7 @@ if (listVoices)
 }
 if (string.IsNullOrWhiteSpace(text))
 {
-    Console.Error.WriteLine("usage: nanotts \"text\" [-v voice] [-o out.wav] [-s speed] [--seed n] [--phonemes] [--voices]  (text '-' reads stdin)");
+    Console.Error.WriteLine("usage: nanotts \"text\" [-v voice] [-o out.wav] [-s speed] [--seed n] [--phonemes] [--voices] [--stream]  (text '-' reads stdin)");
     return 1;
 }
 
@@ -45,7 +46,19 @@ if (phonemesOnly)
 }
 
 var sw = Stopwatch.StartNew();
-var audio = tts.Speak(text, voice, speed, seed);
+float[] audio;
+if (stream)
+{
+    // blocks as they are rendered (a player would start on the first)
+    var all = new List<float>();
+    foreach (var block in tts.StreamBlocks(text, voice, speed, seed))
+    {
+        if (all.Count == 0) Console.WriteLine($"first block ({block.Length} samples) after {sw.Elapsed.TotalMilliseconds:F0} ms");
+        all.AddRange(block.Span);
+    }
+    audio = all.ToArray();
+}
+else audio = tts.Speak(text, voice, speed, seed);
 sw.Stop();
 Wav.Write(output, audio, tts.SampleRate);
 double seconds = (double)audio.Length / tts.SampleRate;

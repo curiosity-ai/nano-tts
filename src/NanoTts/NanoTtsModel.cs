@@ -74,6 +74,18 @@ public sealed class NanoTtsModel
     public int Synthesize(ReadOnlySpan<int> ids, ReadOnlySpan<int> tags, ReadOnlySpan<float> style, IBufferWriter<float> output, float speed = 1f, ulong seed = 0)
         => Synthesize(ids, tags, style, output, speed, seed, null);
 
+    /// <summary>Starts rendering a chunk in blocks (the first after <paramref name="firstFrames"/> frames at 80/s, then
+    /// <paramref name="blockFrames"/> each): audio can play before the chunk is finished. The blocks joined equal
+    /// Synthesize's output within float rounding. Dispose the stream when done.</summary>
+    public SynthesisStream StartStream(ReadOnlySpan<int> ids, ReadOnlySpan<int> tags, ReadOnlySpan<float> style, float speed = 1f, ulong seed = 0,
+        int firstFrames = 16, int blockFrames = 96)
+    {
+        if (style.Length != StyleDim) throw new ArgumentException($"A style row has {StyleDim} values.", nameof(style));
+        if (ids.Length < 2) throw new ArgumentException("ids need at least the two boundary tokens.", nameof(ids));
+        if (!(speed > 0)) throw new ArgumentOutOfRangeException(nameof(speed));
+        return new SynthesisStream(this, ids, tags, style, speed, seed, firstFrames, blockFrames);
+    }
+
     internal int Synthesize(ReadOnlySpan<int> ids, ReadOnlySpan<int> tags, ReadOnlySpan<float> style, IBufferWriter<float> output, float speed, ulong seed, Tracer? trace)
     {
         if (style.Length != StyleDim) throw new ArgumentException($"A style row has {StyleDim} values.", nameof(style));

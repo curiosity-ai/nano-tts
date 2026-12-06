@@ -62,19 +62,40 @@ public sealed class TextToSpeech
         return n;
     }
 
-    /// <summary>Text → one block of audio per chunk (a sentence or a line, at most 510 phonemes), each produced only
-    /// when the enumeration asks for it, so playback can start after the first.</summary>
-    public IEnumerable<float[]> Stream(string text, string? voice = null, float speed = 1f, ulong seed = 0)
+    /// <summary>Text → audio in blocks as soon as each is rendered: the first after <paramref name="firstFrames"/> frames
+    /// (80 per second; 16 = 0.2 s), then <paramref name="blockFrames"/> each (96 = 1.2 s), chunk after chunk. The blocks
+    /// joined equal <see cref="Speak(string, string?, float, ulong)"/>'s output within float rounding. Port of the
+    /// reference's stream().</summary>
+    public IEnumerable<float[]> Stream(string text, string? voice = null, float speed = 1f, ulong seed = 0, int firstFrames = 16, int blockFrames = 96)
+    {
+        foreach (var block in StreamBlocks(text, voice, speed, seed, firstFrames, blockFrames)) yield return block.ToArray();
+    }
+
+    /// <summary>As <see cref="Stream"/>, without allocating per block: each block is a view of one reused buffer, valid
+    /// until the enumeration moves on.</summary>
+    public IEnumerable<ReadOnlyMemory<float>> StreamBlocks(string text, string? voice = null, float speed = 1f, ulong seed = 0,
+        int firstFrames = 16, int blockFrames = 96)
     {
         var v = GetVoice(voice);
-        var w = new ArrayBufferWriter<float>();
-        foreach (var (_, input) in Prepare(text))
+        float[] buffer = ArrayPool<float>.Shared.Rent(Math.Max(firstFrames, blockFrames) * 300);
+        try
         {
-            w.ResetWrittenCount();
-            Synthesize(input, v, w, speed, seed);
-            yield return w.WrittenSpan.ToArray();
+            foreach (var (_, input) in Prepare(text))
+            {
+                using var stream = StartStream(input, v, speed, seed, firstFrames, blockFrames);
+                int n;
+                while ((n = stream.Read(buffer)) > 0) yield return buffer.AsMemory(0, n);
+            }
+        }
+        finally
+        {
+            ArrayPool<float>.Shared.Return(buffer);
         }
     }
+
+    /// <summary>One chunk's model input → a stream of blocks (see <see cref="NanoTtsModel.StartStream"/>).</summary>
+    public SynthesisStream StartStream(ModelInput input, Voice voice, float speed = 1f, ulong seed = 0, int firstFrames = 16, int blockFrames = 96)
+        => Model.StartStream(input.Ids, input.Tags, voice.StyleFor(input.Ids.Length), speed, seed, firstFrames, blockFrames);
 
     /// <summary>One chunk's model input → audio appended to <paramref name="output"/>.</summary>
     public int Synthesize(ModelInput input, Voice voice, IBufferWriter<float> output, float speed = 1f, ulong seed = 0)

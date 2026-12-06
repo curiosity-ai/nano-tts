@@ -58,21 +58,33 @@ internal sealed class Renderer
     }
 
     public int HeadDim => _head.Out;
+    public int Dim => _dim;
     public int StftFrames(int frames) => 2 * frames + 1;
 
     /// <summary>The whole renderer: mapper output m [F, 512], F0 and energy [F] → audio [F * 300].</summary>
     public void Forward(ReadOnlySpan<float> m, ReadOnlySpan<float> f0, ReadOnlySpan<float> energy, ReadOnlySpan<float> style, ulong seed,
         Span<float> audio, Tracer? trace = null)
     {
-        int F = f0.Length, L = F * SamplesPerFrame, T = StftFrames(F), hb = Harmonic.Bins;
-        int Q = Noise.Frames(L), nb = Noise.Bins;
+        int F = f0.Length, L = F * SamplesPerFrame;
         using var f0b = new Pooled<float>(F);
         Bend(m, f0, f0b.Span, trace);
 
-        using var pulse = new Pooled<float>(L);
-        using var noise = new Pooled<float>(L);
-        using var creak = new Pooled<float>(L);
-        Excitation(f0b.Span, seed, pulse.Span, noise.Span, creak.Span, trace);
+        var e = BeginExcitation(f0b.Span, seed, trace);
+        try
+        {
+            e.Advance(L);
+            Render(ref e, m, f0b.Span, energy, style, L, audio, trace);
+        }
+        finally { e.Dispose(); }
+    }
+
+    private void Render(ref Excitation e, ReadOnlySpan<float> m, ReadOnlySpan<float> f0b, ReadOnlySpan<float> energy, ReadOnlySpan<float> style,
+        int L, Span<float> audio, Tracer? trace)
+    {
+        int F = f0b.Length, T = StftFrames(F), hb = Harmonic.Bins;
+        int Q = Noise.Frames(L), nb = Noise.Bins;
+        trace?.Invoke("ren.pulse", e.Pulse);
+        trace?.Invoke("ren.creak", e.Creak);
 
         using var hr = new Pooled<float>(T * hb);
         using var hi = new Pooled<float>(T * hb);
@@ -80,9 +92,9 @@ internal sealed class Renderer
         using var ci = new Pooled<float>(T * hb);
         using var nr = new Pooled<float>(Q * nb);
         using var ni = new Pooled<float>(Q * nb);
-        Harmonic.Forward(pulse.Span, hr.Span, hi.Span);
-        Harmonic.Forward(creak.Span, cr.Span, ci.Span);
-        Noise.Forward(noise.Span, nr.Span, ni.Span, 0.1f);
+        Harmonic.Forward(e.Pulse, hr.Span, hi.Span);
+        Harmonic.Forward(e.Creak, cr.Span, ci.Span);
+        Noise.Forward(e.Noise, nr.Span, ni.Span, 0.1f);
         trace?.Invoke("ren.Hr", hr.Span); trace?.Invoke("ren.Hi", hi.Span);
         trace?.Invoke("ren.Cr", cr.Span); trace?.Invoke("ren.Ci", ci.Span);
         trace?.Invoke("ren.Nr", nr.Span); trace?.Invoke("ren.Ni", ni.Span);
@@ -94,7 +106,7 @@ internal sealed class Renderer
         TensorPrimitives.Add(hi.Span, ci.Span, hi.Span);
 
         using var head = new Pooled<float>(T * HeadDim);
-        Network(m, f0b.Span, energy, logmag.Span, style, head.Span, trace);
+        Network(m, f0b, energy, logmag.Span, style, head.Span, trace);
         Synthesize(head.Span, hr.Span, hi.Span, nr.Span, ni.Span, F, audio, trace);
     }
 
@@ -141,71 +153,52 @@ internal sealed class Renderer
     /// <paramref name="seed"/> as torch.randn draws it, and the creak pulses where unvoiced.</summary>
     public void Excitation(ReadOnlySpan<float> f0, ulong seed, Span<float> pulse, Span<float> noise, Span<float> creak, Tracer? trace = null)
     {
-        int L = f0.Length * SamplesPerFrame;
-        using var f = new Pooled<float>(L);
-        Upsample(f0, f.Span);
-        trace?.Invoke("ren.f0_up", f.Span);
-        const float nyquist = SampleRate / 2f;
-        const int C = 1024;
-        Span<float> theta = stackalloc float[C];
-        Span<float> harmonics = stackalloc float[C];
-        Span<float> gate = stackalloc float[C];
-        double phase = 0;
-        for (int i0 = 0; i0 < L; i0 += C)
+        var e = BeginExcitation(f0, seed, trace);
+        int L = e.Length;
+        try
         {
-            int n = Math.Min(C, L - i0);
-            for (int j = 0; j < n; j++)
-            {
-                float fi = f[i0 + j];
-                bool voiced = fi > 10f;
-                float fv = voiced ? fi : 100f;
-                phase += (double)fv / SampleRate;
-                theta[j] = (float)(2 * Math.PI * (phase - Math.Floor(phase)));
-                harmonics[j] = Math.Clamp(MathF.Floor(1f / fv * nyquist), 1f, 240f);
-                gate[j] = voiced ? 0.1f : 0f;
-            }
-            Dirichlet(theta[..n], harmonics[..n], gate[..n], pulse.Slice(i0, n));
+            e.Advance(L);
+            e.Pulse.CopyTo(pulse);
+            e.Noise.CopyTo(noise);
+            e.Creak.CopyTo(creak);
         }
+        finally { e.Dispose(); }
         trace?.Invoke("ren.pulse", pulse[..L]);
-
-        new TorchRandom(seed).Normal(noise[..L]);
-        trace?.Invoke("ren.noise", noise[..L]);
-
-        if (_c.Creak <= 0) { creak[..L].Clear(); return; }
-        using var jitter = new Pooled<float>(L);
-        var jit = jitter.Span[..L];
-        CreakJitter(jit);
-        trace?.Invoke("ren.jitter", jit);
-        double ss = 0;
-        foreach (var v in jit) ss += (double)v * v;
-        float rms = (float)Math.Sqrt(ss / L);
-        float denom = rms + 1e-9f;
-        // fc = rate · 2^(cents / 1200), cents = x · 300 / (rms + 1e-9), in place
-        TensorPrimitives.Multiply(jit, 300f, jit);
-        TensorPrimitives.Divide(jit, denom, jit);
-        TensorPrimitives.Divide(jit, 1200f, jit);
-        TensorPrimitives.Exp2(jit, jit);
-        TensorPrimitives.Multiply(jit, _c.Creak, jit);
-        phase = 0;
-        for (int i0 = 0; i0 < L; i0 += C)
-        {
-            int n = Math.Min(C, L - i0);
-            for (int j = 0; j < n; j++)
-            {
-                bool un = f[i0 + j] <= 10f;
-                float fc = jit[i0 + j];
-                phase += (double)(un ? fc : 0f) / SampleRate;
-                theta[j] = (float)(2 * Math.PI * (phase - Math.Floor(phase)));
-                harmonics[j] = Math.Clamp(MathF.Floor(1f / fc * _c.CreakHi), 1f, 240f);
-                gate[j] = un ? 0.1f : 0f;
-            }
-            Dirichlet(theta[..n], harmonics[..n], gate[..n], creak.Slice(i0, n));
-        }
         trace?.Invoke("ren.creak", creak[..L]);
     }
 
+    /// <summary>The excitation of a whole sentence, its samples produced in order on demand (<see cref="Model.Excitation.Advance"/>):
+    /// the noise and the creak's frequency curve are drawn at once (they need the whole sentence), the pulse and creak
+    /// trains as far as asked, with their phases summed over the whole sentence as forward() sums them.</summary>
+    public Excitation BeginExcitation(ReadOnlySpan<float> f0, ulong seed, Tracer? trace = null)
+    {
+        int L = f0.Length * SamplesPerFrame;
+        var e = new Excitation(L, _c.Creak > 0, _c.Creak, _c.CreakHi);
+        Upsample(f0, e.Up);
+        trace?.Invoke("ren.f0_up", e.Up);
+        new TorchRandom(seed).Normal(e.Noise);
+        trace?.Invoke("ren.noise", e.Noise);
+        if (_c.Creak > 0)
+        {
+            var jit = e.Fc;
+            CreakJitter(jit);
+            trace?.Invoke("ren.jitter", jit);
+            double ss = 0;
+            foreach (var v in jit) ss += (double)v * v;
+            float rms = (float)Math.Sqrt(ss / L);
+            float denom = rms + 1e-9f;
+            // fc = rate · 2^(cents / 1200), cents = x · 300 / (rms + 1e-9), in place
+            TensorPrimitives.Multiply(jit, 300f, jit);
+            TensorPrimitives.Divide(jit, denom, jit);
+            TensorPrimitives.Divide(jit, 1200f, jit);
+            TensorPrimitives.Exp2(jit, jit);
+            TensorPrimitives.Multiply(jit, _c.Creak, jit);
+        }
+        return e;
+    }
+
     /// <summary>gate · Σ_{k=1..K} cos(kθ) in closed form, 8 samples at a time (K where sin(θ/2) is tiny).</summary>
-    private static void Dirichlet(ReadOnlySpan<float> theta, ReadOnlySpan<float> k, ReadOnlySpan<float> gate, Span<float> y)
+    internal static void Dirichlet(ReadOnlySpan<float> theta, ReadOnlySpan<float> k, ReadOnlySpan<float> gate, Span<float> y)
     {
         int i = 0, n = theta.Length;
         var halfV = Vector256.Create(0.5f); var two = Vector256.Create(2f); var tiny = Vector256.Create(1e-3f);
@@ -368,18 +361,24 @@ internal sealed class Renderer
     public void Network(ReadOnlySpan<float> m, ReadOnlySpan<float> f0, ReadOnlySpan<float> energy, Span<float> logmag, ReadOnlySpan<float> style,
         Span<float> head, Tracer? trace = null)
     {
-        int F = f0.Length, T = StftFrames(F), d = _dim, hb = Harmonic.Bins;
+        int F = f0.Length, T = StftFrames(F), d = _dim;
+        using var feat = new Pooled<float>(T * d);
+        using var pros = new Pooled<float>(T * 3);
+        Conditioning(m, f0, energy, feat.Span, pros.Span);
+        Network(feat.Span, pros.Span, T, logmag, style, head, trace);
+    }
+
+    /// <summary>The features (projected, nearest-stretched) and prosody (linearly stretched) of a sentence on its T STFT
+    /// frames: feat [T, dim], pros [T, 3]. A piece of a stream takes its rows of the whole sentence's, as the reference
+    /// does (positions depend on the sentence's length).</summary>
+    public void Conditioning(ReadOnlySpan<float> m, ReadOnlySpan<float> f0, ReadOnlySpan<float> energy, Span<float> feat, Span<float> pros)
+    {
+        int F = f0.Length, T = StftFrames(F), d = _dim;
         using var pm = new Pooled<float>(F * d);
         _inpFeat.Forward(m, pm.Span, F);
-        using var x = new Pooled<float>(T * d);
-        TensorPrimitives.Multiply(logmag[..(T * hb)], 0.25f, logmag[..(T * hb)]);
-        _inpLog.Forward(logmag, x.Span, T);
-
-        // prosody at 80/s, then linearly stretched onto the T STFT frames (PyTorch's index arithmetic)
-        using var pros = new Pooled<float>(F * 3);
-        for (int i = 0; i < F; i++) Mapper.ProsodyFeatures(f0[i], energy[i], pros.Span.Slice(3 * i, 3));
+        using var p80 = new Pooled<float>(F * 3);
+        for (int i = 0; i < F; i++) Mapper.ProsodyFeatures(f0[i], energy[i], p80.Span.Slice(3 * i, 3));
         float scale = (float)F / T;
-        Span<float> p = stackalloc float[3];
         for (int t = 0; t < T; t++)
         {
             int near = Math.Min((int)MathF.Floor(t * scale), F - 1);
@@ -388,10 +387,25 @@ internal sealed class Renderer
             int i0 = Math.Min((int)MathF.Floor(src), F - 1);
             float l1 = Math.Min(Math.Max(src - i0, 0f), 1f);
             int i1 = i0 + (i0 < F - 1 ? 1 : 0);
-            for (int j = 0; j < 3; j++) p[j] = pros[3 * i0 + j] * (1f - l1) + pros[3 * i1 + j] * l1;
+            for (int j = 0; j < 3; j++) pros[3 * t + j] = p80[3 * i0 + j] * (1f - l1) + p80[3 * i1 + j] * l1;
+            pm.Span.Slice(near * d, d).CopyTo(feat.Slice(t * d, d));
+        }
+    }
+
+    /// <summary>The network on T STFT frames from their conditioning rows and the pulse train's log magnitude.</summary>
+    public void Network(ReadOnlySpan<float> feat, ReadOnlySpan<float> pros, int T, Span<float> logmag, ReadOnlySpan<float> style,
+        Span<float> head, Tracer? trace = null)
+    {
+        int d = _dim, hb = Harmonic.Bins;
+        using var x = new Pooled<float>(T * d);
+        TensorPrimitives.Multiply(logmag[..(T * hb)], 0.25f, logmag[..(T * hb)]);
+        _inpLog.Forward(logmag, x.Span, T);
+        for (int t = 0; t < T; t++)
+        {
             var row = x.Span.Slice(t * d, d);
-            TensorPrimitives.Add(row, pm.Span.Slice(near * d, d), row);
-            for (int o = 0; o < d; o++) row[o] += _inpPros[o * 3] * p[0] + _inpPros[o * 3 + 1] * p[1] + _inpPros[o * 3 + 2] * p[2];
+            TensorPrimitives.Add(row, feat.Slice(t * d, d), row);
+            float p0 = pros[3 * t], p1 = pros[3 * t + 1], p2 = pros[3 * t + 2];
+            for (int o = 0; o < d; o++) row[o] += _inpPros[o * 3] * p0 + _inpPros[o * 3 + 1] * p1 + _inpPros[o * 3 + 2] * p2;
         }
         trace?.Invoke("ren.inp", x.Span);
         Span<float> np = stackalloc float[2 * d];
@@ -405,6 +419,31 @@ internal sealed class Renderer
         _norm.Apply(x.Span, x.Span, T, np);
         _head.Forward(x.Span, head, T);
         trace?.Invoke("ren.head_rows", head[..(T * HeadDim)]);
+    }
+
+    /// <summary>The renderer on frames [start, end) of a sentence (reference: Renderer.render on a piece): the
+    /// excitation's samples there (advanced as needed), the conditioning rows [2 start, 2 end + 1), → audio [(end - start) · 300].</summary>
+    public void RenderPiece(ref Excitation e, ReadOnlySpan<float> feat, ReadOnlySpan<float> pros, ReadOnlySpan<float> style, int start, int end, Span<float> audio)
+    {
+        int F = end - start, L = F * SamplesPerFrame, T = StftFrames(F), hb = Harmonic.Bins, d = _dim;
+        int Q = Noise.Frames(L), nb = Noise.Bins, s0 = start * SamplesPerFrame;
+        e.Advance(end * SamplesPerFrame);
+        using var hr = new Pooled<float>(T * hb);
+        using var hi = new Pooled<float>(T * hb);
+        using var cr = new Pooled<float>(T * hb);
+        using var ci = new Pooled<float>(T * hb);
+        using var nr = new Pooled<float>(Q * nb);
+        using var ni = new Pooled<float>(Q * nb);
+        Harmonic.Forward(e.Pulse.Slice(s0, L), hr.Span, hi.Span);
+        Harmonic.Forward(e.Creak.Slice(s0, L), cr.Span, ci.Span);
+        Noise.Forward(e.Noise.Slice(s0, L), nr.Span, ni.Span, 0.1f);
+        using var logmag = new Pooled<float>(T * hb);
+        LogMagnitude(hr.Span, hi.Span, logmag.Span);
+        TensorPrimitives.Add(hr.Span, cr.Span, hr.Span);
+        TensorPrimitives.Add(hi.Span, ci.Span, hi.Span);
+        using var head = new Pooled<float>(T * HeadDim);
+        Network(feat.Slice(2 * start * d, T * d), pros.Slice(6 * start, 3 * T), T, logmag.Span, style, head.Span);
+        Synthesize(head.Span, hr.Span, hi.Span, nr.Span, ni.Span, F, audio[..L]);
     }
 
     /// <summary>The gains and rotations of the head applied to the excitation spectra, the noise post-filter, and the

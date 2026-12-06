@@ -21,15 +21,38 @@ public sealed class TextToSpeechTests
         Compare.Close("audio", audio, r["audio"].Span, 0.01, minSnrDb: 40);
     }
 
+    /// <summary>Streamed blocks joined equal the whole render (the reference's stream() contract), for chunks
+    /// shorter than one block, of several blocks, and over two chunks.</summary>
     [TestMethod]
-    public void Stream_EqualsSpeak()
+    [DataRow("Hi.", 16, 96)]
+    [DataRow("The quick brown fox jumps over the lazy dog, and then it runs away into the forest.", 16, 96)]
+    [DataRow("First line.\nSecond line, a little longer than the first one.", 8, 24)]
+    public void Stream_EqualsSpeak(string text, int first, int block)
     {
         var tts = new TextToSpeech(AmericanEnglish.Language);
-        const string text = "First line.\nSecond line, a little longer.";
-        var whole = tts.Speak(text);
-        var parts = tts.Stream(text).ToList();
-        Assert.HasCount(2, parts);
-        CollectionAssert.AreEqual(whole, parts.SelectMany(p => p).ToArray());
+        var whole = tts.Speak(text, "af_bella", 1f, 3);
+        var blocks = tts.Stream(text, "af_bella", 1f, 3, first, block).ToList();
+        var joined = blocks.SelectMany(b => b).ToArray();
+        Assert.HasCount(whole.Length, joined);
+        Assert.AreEqual(first * 300, blocks[0].Length);
+        Compare.Close("stream", joined, whole, 2e-3, minSnrDb: 60);
+    }
+
+    [TestMethod]
+    public void SynthesisStream_ReadsBlocksInOrder()
+    {
+        var tts = new TextToSpeech(BritishEnglish.Language);
+        var (_, input) = tts.Prepare("Is it nine? I think it is nine o'clock already.").Single();
+        using var s = tts.StartStream(input, tts.GetVoice("bm_george"), 1.2f, 7);
+        var w = new System.Buffers.ArrayBufferWriter<float>();
+        int reads = 0;
+        while (!s.IsCompleted) { Assert.AreEqual(s.NextBlockLength, s.Read(w)); reads++; }
+        Assert.AreEqual(0, s.Read(w));
+        Assert.AreEqual(s.TotalSamples, w.WrittenCount);
+        Assert.AreEqual(1 + (s.Frames - 16 + 95) / 96, reads);
+        var whole = new System.Buffers.ArrayBufferWriter<float>();
+        tts.Synthesize(input, tts.GetVoice("bm_george"), whole, 1.2f, 7);
+        Compare.Close("stream", w.WrittenSpan, whole.WrittenSpan, 2e-3, minSnrDb: 60);
     }
 
     [TestMethod]

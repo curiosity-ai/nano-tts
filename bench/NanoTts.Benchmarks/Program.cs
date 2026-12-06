@@ -67,6 +67,21 @@ internal sealed class Profile : TtsBenchmark
             }
             foreach (var (k, v) in stages.Where(p => p.Value > ms * 0.01).OrderByDescending(p => p.Value))
                 Console.WriteLine($"    {k,-28} {v,8:F2} ms");
+            // streaming: time to the first block, and the whole chunk in blocks
+            var block = new float[96 * 300];
+            for (int i = 0; i < 5; i++) { using var s0 = m.StartStream(input.Ids, input.Tags, style); while (s0.Read(block) > 0) { } }
+            double first = 0, all = 0;
+            long sa0 = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 20; i++)
+            {
+                long t0 = Stopwatch.GetTimestamp();
+                using var st = m.StartStream(input.Ids, input.Tags, style);
+                st.Read(block);
+                first += Stopwatch.GetElapsedTime(t0).TotalMilliseconds / 20;
+                while (st.Read(block) > 0) { }
+                all += Stopwatch.GetElapsedTime(t0).TotalMilliseconds / 20;
+            }
+            Console.WriteLine($"    stream: first 0.2 s block after {first:F2} ms, whole chunk {all:F2} ms, {(GC.GetAllocatedBytesForCurrentThread() - sa0) / 20} B allocated/run");
             if (Environment.GetEnvironmentVariable("NANOTTS_ALLOC") == "1")
             {
                 var allocs = new List<(string, long)>();

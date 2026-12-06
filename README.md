@@ -39,12 +39,23 @@ Wav.Write("hello.wav", audio, tts.SampleRate);                // 24 kHz mono
 `Speak` takes a voice name (`null` for the language's default), a speed (1.2 = 20 % faster) and the seed of the breath
 noise (the same seed gives the same audio as the Python reference). `TextToSpeech` is thread-safe.
 
-**Streaming.** Text is read lazily, one chunk (a line or ≤ 510 phonemes) at a time, so playback can start after the first:
+**Streaming.** Audio comes in blocks as soon as each is rendered, as the reference's `stream()`: the first after 0.2 s
+of audio (16 frames), then 1.2 s blocks (96 frames), chunk after chunk. Each block is rendered with 10 frames of context
+on both sides, so the blocks joined equal `Speak`'s output (within float rounding):
 
 ```csharp
 foreach (float[] block in tts.Stream(longText, "bm_george"))
     player.Enqueue(block);
+
+// or without a new array per block (each block is valid until the loop moves on)
+foreach (ReadOnlyMemory<float> block in tts.StreamBlocks(longText, "bm_george", firstFrames: 8, blockFrames: 48))
+    player.Write(block.Span);
 ```
+
+For one chunk, `tts.StartStream(input, voice)` (or `NanoTtsModel.StartStream(ids, tags, style)`) returns a
+`SynthesisStream`: `Read(span)` / `Read(bufferWriter)` renders the next block, `NextBlockLength` says how long it is.
+On the paragraph below, the first 0.2 s of a 15.9 s chunk is ready after ~58 ms instead of ~133 ms (the text side,
+mapper and noise still run over the whole chunk first, as in the reference).
 
 **No allocations.** Write into your own buffer with any `IBufferWriter<float>`:
 
