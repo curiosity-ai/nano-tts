@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using NanoTts;
+using NanoTts.Audio;
 using NanoTts.English;
 using NanoTts.Text;
 
@@ -60,7 +61,10 @@ if (stream)
 }
 else audio = tts.Speak(text, voice, speed, seed);
 sw.Stop();
-Wav.Write(output, audio, tts.SampleRate);
+// the format follows the extension: .wav, .opus/.ogg (Ogg Opus) or .pcm (raw 16-bit)
+using (var encoder = AudioEncoder.Create(Path.GetExtension(output).TrimStart('.') switch { "" => "wav", var e => e }, tts.SampleRate))
+using (var file = File.Create(output))
+    encoder.EncodeAll(audio, file);
 double seconds = (double)audio.Length / tts.SampleRate;
 Console.WriteLine($"{output}: {seconds:F2} s of audio in {sw.Elapsed.TotalSeconds:F2} s ({seconds / sw.Elapsed.TotalSeconds:F0}x real time, first call includes loading)");
 return 0;

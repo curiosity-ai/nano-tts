@@ -12,6 +12,32 @@ if (args.Length > 0 && args[0] == "profile")
     return;
 }
 if (args.Length > 0 && args[0] == "frontend") { FrontendProfile.Run(); return; }
+if (args.Length > 0 && args[0] == "codecs")
+{
+    var audio = new NanoTts.TextToSpeech(NanoTts.English.AmericanEnglish.Language).Speak(TtsBenchmark.Paragraph);
+    if (Environment.GetEnvironmentVariable("NANOTTS_CODEC_DIR") is { } d0) NanoTts.Wav.Write(Path.Combine(d0, "ref.wav"), audio);
+    var outBuf = new System.Buffers.ArrayBufferWriter<byte>(1 << 20);
+    foreach (var (name, make) in new (string, Func<NanoTts.Audio.AudioEncoder>)[] {
+        ("pcm", () => new NanoTts.Audio.Pcm16Encoder()), ("wav", () => new NanoTts.Audio.WavEncoder()),
+        ("opus (default, complexity 3)", () => new NanoTts.Audio.OggOpusEncoder()),
+        ("opus complexity 5", () => new NanoTts.Audio.OggOpusEncoder(complexity: 5)) })
+    {
+        long bytes = 0;
+        Micro.Time($"{name} ({audio.Length / 24000.0:F1} s)", () =>
+        {
+            outBuf.ResetWrittenCount();
+            using var e = make();
+            e.WriteHeader(outBuf);
+            for (int i = 0; i < audio.Length; i += 96 * 300) e.Encode(audio.AsSpan(i, Math.Min(96 * 300, audio.Length - i)), outBuf);
+            e.Complete(outBuf);
+            bytes = outBuf.WrittenCount;
+        }, 10);
+        Console.WriteLine($"      {bytes} bytes");
+        var dir = Environment.GetEnvironmentVariable("NANOTTS_CODEC_DIR");
+        if (dir is not null) File.WriteAllBytes(Path.Combine(dir, name.Replace(' ', '_') + ".opus"), outBuf.WrittenSpan.ToArray());
+    }
+    return;
+}
 if (args.Length > 0 && args[0] == "micro")
 {
     foreach (int F in new[] { 186, 1272, 1277 })

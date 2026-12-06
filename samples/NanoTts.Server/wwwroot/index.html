@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NanoTts streaming</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 52rem; margin: 2rem auto; padding: 0 1rem; color: #222; }
+  textarea { width: 100%; box-sizing: border-box; font: inherit; padding: .5rem; }
+  .row { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; margin: .75rem 0; }
+  button { font: inherit; padding: .35rem .9rem; }
+  #captions span { padding: 0 .1rem; color: #888; }
+  #captions span.done { color: #222; }
+  #captions span.now { background: #fff3b0; color: #222; }
+  #phonemes { font-family: ui-monospace, monospace; color: #666; min-height: 1.5em; }
+  #log { font-family: ui-monospace, monospace; font-size: 13px; color: #555; white-space: pre-wrap; }
+  fieldset { border: 1px solid #ddd; border-radius: 6px; }
+</style>
+</head>
+<body>
+<h1>NanoTts streaming</h1>
+<textarea id="text" rows="5">Streaming speech starts playing after the first fifth of a second of audio is rendered. The rest follows while you listen, block after block, sentence after sentence.</textarea>
+<div class="row">
+  <label>Voice <select id="voice"></select></label>
+  <label>Speed <input id="speed" type="number" value="1" min="0.5" max="2" step="0.1" style="width:4rem"></label>
+</div>
+
+<fieldset>
+  <legend>WebSocket → AudioWorklet (raw PCM, captions)</legend>
+  <div class="row"><button id="wsSpeak">Speak</button><button id="wsStop">Stop</button><span id="wsStatus"></span></div>
+  <div id="captions"></div>
+  <div id="phonemes"></div>
+</fieldset>
+
+<fieldset>
+  <legend>HTTP → &lt;audio&gt; (progressive Ogg Opus)</legend>
+  <div class="row">
+    <label>Format <select id="format"><option>opus</option><option>wav</option></select></label>
+    <button id="httpSpeak">Speak</button><span id="httpStatus"></span>
+  </div>
+  <audio id="audio" controls preload="none"></audio>
+</fieldset>
+
+<div id="log"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const log = (s) => { $("log").textContent = s + "\n" + $("log").textContent; };
+const params = () => ({ text: $("text").value, voice: $("voice").value, speed: parseFloat($("speed").value) || 1 });
+
+fetch("/api/voices").then((r) => r.json()).then((voices) => {
+  for (const v of voices) $("voice").add(new Option(v, v, v === "af_heart", v === "af_heart"));
+});
+
+// ---- HTTP: the browser decodes and buffers the progressive stream itself ----
+$("httpSpeak").onclick = () => {
+  const p = params();
+  const q = new URLSearchParams({ text: p.text, voice: p.voice, speed: p.speed, format: $("format").value });
+  const audio = $("audio");
+  const t0 = performance.now();
+  audio.onplaying = () => { $("httpStatus").textContent = `playing after ${Math.round(performance.now() - t0)} ms`; audio.onplaying = null; };
+  audio.src = "/api/speak?" + q;
+  audio.play().catch((e) => log("audio: " + e));
+};
+
+// ---- WebSocket: PCM blocks into an AudioWorklet queue, chunk events for captions ----
+let ctx, player, ws, ready;
+let chunks = [], requestId = 0, t0 = 0;
+
+async function setup() {
+  if (ready) return ready;
+  return ready = (async () => {
+    ctx = new AudioContext({ sampleRate: 24000, latencyHint: "interactive" }); // the model's rate: no resampling here
+    await ctx.audioWorklet.addModule("pcm-player.js");
+    player = new AudioWorkletNode(ctx, "pcm-player", { outputChannelCount: [1] });
+    player.connect(ctx.destination);
+    player.port.onmessage = (e) => {
+      const m = e.data;
+      if (m.type === "started") $("wsStatus").textContent = `playing after ${Math.round(performance.now() - t0)} ms`;
+      else if (m.type === "played") highlight(m.samples);
+      else if (m.type === "drained") { $("wsStatus").textContent += " · done"; highlight(Infinity); }
+    };
+    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+    ws.binaryType = "arraybuffer";
+    ws.onmessage = (e) => {
+      if (e.data instanceof ArrayBuffer) { player.port.postMessage(e.data, [e.data]); return; }
+      const m = JSON.parse(e.data);
+      if (m.id !== requestId && m.type !== "error") return; // a cancelled request's tail
+      if (m.type === "chunk") addChunk(m);
+      else if (m.type === "end") { player.port.postMessage({ type: "end" }); log(`request ${m.id}: ${(m.samples / 24000).toFixed(2)} s of audio`); }
+      else if (m.type === "error") log("error: " + m.message);
+    };
+    ws.onclose = () => { ready = null; log("websocket closed"); };
+    await new Promise((resolve, reject) => { ws.onopen = resolve; ws.onerror = reject; });
+  })();
+}
+
+function addChunk(m) {
+  const span = document.createElement("span");
+  span.textContent = m.text + " ";
+  $("captions").append(span);
+  chunks.push({ sample: m.sample, span, phonemes: m.phonemes });
+}
+
+function highlight(played) {
+  let current = -1;
+  chunks.forEach((c, i) => { if (c.sample <= played) current = i; });
+  chunks.forEach((c, i) => {
+    c.span.className = i < current || played === Infinity ? "done" : i === current ? "now" : "";
+  });
+  if (current >= 0 && played !== Infinity) $("phonemes").textContent = chunks[current].phonemes;
+}
+
+function stop() {
+  player?.port.postMessage({ type: "clear" });
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "cancel" }));
+}
+
+$("wsSpeak").onclick = async () => {
+  await setup();
+  await ctx.resume(); // needs the click: autoplay policy
+  stop();
+  chunks = []; $("captions").textContent = ""; $("phonemes").textContent = "";
+  t0 = performance.now();
+  $("wsStatus").textContent = "rendering…";
+  ws.send(JSON.stringify({ type: "speak", id: ++requestId, ...params() }));
+};
+$("wsStop").onclick = () => { stop(); $("wsStatus").textContent = "stopped"; };
+</script>
+</body>
+</html>
