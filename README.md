@@ -1,1 +1,136 @@
-# nano-tts
+# NanoTts
+
+A pure C# port of [nano-edge-tts-standalone](https://huggingface.co/drmhse/nano-edge-tts-standalone): text to speech in
+3.27M parameters, distilled from [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M), with Kokoro's English front end
+(misaki, spaCy's tokenizer and tagger, espeak-ng's pronunciations, g2p_en) ported along with it.
+
+- **No native dependencies.** No ONNX Runtime, no espeak-ng, no Python: managed code on .NET 11, SIMD through
+  `System.Numerics.Vector`, `System.Runtime.Intrinsics` and `System.Numerics.Tensors`.
+- **The reference's output.** Every layer is tested against PyTorch: the network to ~1e-6, the audio to 72–80 dB SNR,
+  and the front end's phonemes, ids and tags identical on a 142-sentence corpus in both accents.
+- **Fast and allocation free.** About 110× real time on one CPU core (twice the PyTorch reference), and phonemes → audio
+  allocates nothing once warm.
+- **Self-contained packages.** Weights, voices and front-end data are embedded; nothing is downloaded at run time.
+
+## Packages
+
+| Package | Contents |
+|---|---|
+| `NanoTts` | The model (weights embedded), its signal processing, `TextToSpeech`, `Voice`, `Wav` and the language interfaces. |
+| `NanoTts.English` | The English front end shared by both accents: spaCy's tokenizer and tagger, misaki's G2P, numbers, the g2p_en guesser. |
+| `NanoTts.English.US` | American English: misaki's US lexicon, espeak-ng's US pronunciations, the 20 American voices (`af_*`, `am_*`). |
+| `NanoTts.English.GB` | British English: misaki's GB lexicon, espeak-ng's GB pronunciations, the 8 British voices (`bf_*`, `bm_*`). |
+
+```
+dotnet add package NanoTts.English.US     # or NanoTts.English.GB, or both
+```
+
+## Usage
+
+```csharp
+using NanoTts;
+using NanoTts.English;
+
+var tts = new TextToSpeech(AmericanEnglish.Language);          // BritishEnglish.Language for the GB voices
+float[] audio = tts.Speak("Hello from a very small model.", "af_heart");
+Wav.Write("hello.wav", audio, tts.SampleRate);                // 24 kHz mono
+```
+
+`Speak` takes a voice name (`null` for the language's default), a speed (1.2 = 20 % faster) and the seed of the breath
+noise (the same seed gives the same audio as the Python reference). `TextToSpeech` is thread-safe.
+
+**Streaming.** Text is read lazily, one chunk (a line or ≤ 510 phonemes) at a time, so playback can start after the first:
+
+```csharp
+foreach (float[] block in tts.Stream(longText, "bm_george"))
+    player.Enqueue(block);
+```
+
+**No allocations.** Write into your own buffer with any `IBufferWriter<float>`:
+
+```csharp
+var buffer = new ArrayBufferWriter<float>(1 << 20);
+foreach (var (chunk, input) in tts.Prepare(text))      // phonemes, model ids and tags
+{
+    buffer.ResetWrittenCount();
+    tts.Synthesize(input, tts.GetVoice("af_bella"), buffer);
+    Consume(buffer.WrittenSpan);
+}
+```
+
+**Phonemes only.** `AmericanEnglish.Language.Phonemize(text)` yields Kokoro's chunks (graphemes, phonemes and the tokens
+with their part-of-speech tags) without running the model; `ToPhonemes(text)` joins them into one string.
+
+**Lower level.** `NanoTtsModel.Load()` gives the network alone (`Synthesize(ids, tags, style, ...)`), and
+`NanoTtsModel.LoadFromFolder` / `Load(Stream, Stream)` load other weights of the same architecture. New languages plug in
+by implementing `ILanguage` (`Phonemize`, `Voices`, `Code`).
+
+A command-line sample is in [`samples/NanoTts.Cli`](samples/NanoTts.Cli):
+
+```
+dotnet run -c Release --project samples/NanoTts.Cli -- "It cost $3.50 on March 3rd." -v bf_emma -o out.wav
+dotnet run -c Release --project samples/NanoTts.Cli -- --phonemes "Dr. Smith's 2nd appointment is at 10:30am."
+```
+
+### Voices
+
+American (`NanoTts.English.US`): af_heart (default), af_alloy, af_aoede, af_bella, af_jessica, af_kore, af_nicole, af_nova,
+af_river, af_sarah, af_sky, am_adam, am_echo, am_eric, am_fenrir, am_liam, am_michael, am_onyx, am_puck, am_santa.
+
+British (`NanoTts.English.GB`): bf_emma (default), bf_alice, bf_isabella, bf_lily, bm_daniel, bm_fable, bm_george, bm_lewis.
+
+## Performance
+
+One thread of an Intel Xeon at 2.3 GHz (AVX-512), .NET 11, BenchmarkDotNet
+(`bench/NanoTts.Benchmarks`):
+
+| | Text | Audio | Time | Real time | Allocated |
+|---|---|---:|---:|---:|---:|
+| Text → audio (`Speak`) | "Hello from a very small model." | 2.3 s | 20.5 ms | 114× | 16 KB |
+| Phonemes → audio (`Synthesize`) | same | 2.3 s | 19.7 ms | 118× | 0 B |
+| Text → phonemes (`Prepare`) | same | | 0.24 ms | | 16 KB |
+| Text → audio (`Speak`) | a 210-character paragraph | 15.9 s | 143 ms | 111× | 99 KB |
+| Phonemes → audio (`Synthesize`) | same | 15.9 s | 133 ms | 119× | 0 B |
+| Text → phonemes (`Prepare`) | same | | 0.89 ms | | 99 KB |
+
+The PyTorch reference takes ~45 ms for the sentence on the same machine. Where the time goes, and how it was cut:
+
+- The STFTs run one frame per SIMD lane (`BatchFft`: Stockham radix 2/3/4/5, generic and Bluestein on 5-smooth
+  lengths, real and imaginary planes so butterflies are plain vector arithmetic), two real frames per complex transform,
+  skipping frames that are all zero.
+- The creak jitter's 25 Hz low-pass of a whole utterance's noise keeps only L/960 bins, so it is computed exactly as
+  short batched transforms over the frames (length chosen by cost) instead of two transforms of the utterance's length.
+- PyTorch's generator (MT19937 and `randn`'s Box–Muller) lives on the stack, tempering and Box–Muller vectorized.
+- Linear layers use a packed GEMM with a 4 × 2-vector FMA micro-kernel (AVX-512 or AVX2); the pulse trains, gains and
+  phase rotations use vectorized `Exp`/`Log`/`SinCos`; scratch comes from `ArrayPool`, `stackalloc` and inline arrays.
+
+`dotnet run -c Release --project bench/NanoTts.Benchmarks -- profile` prints a per-stage breakdown.
+
+## Validation
+
+`tests/NanoTts.Tests` checks the port against fixtures written by the reference implementation
+([`tools/reference`](tools/reference)):
+
+- **Every layer** of both test sentences: the text side (embedding, convolutions, each attention repeat, durations,
+  prosody), the mapper's blocks, the renderer's F0 bend, pulse train, noise, creak, STFTs, network blocks, gains and
+  audio.
+- **The front end**: spaCy tokens and tags, the g2p_en guesser, number words, and for 142 sentences in both accents
+  every chunk's graphemes, phonemes, model ids and tags.
+- **Text to audio** through the public API, and unit tests of the FFTs (against a naive DFT), the generator
+  (against `torch.randn`) and the STFT round trip.
+
+## Building
+
+```
+dotnet build NanoTts.slnx -c Release
+dotnet test tests/NanoTts.Tests -c Release
+```
+
+The first build downloads the pinned upstream files (revision in `Directory.Build.props`) to `artifacts/hf/`, checks
+their SHA-256 and embeds them; later builds reuse them. `.devops/build-nuget.yml` is the Azure DevOps pipeline that
+builds, tests and publishes the four packages with a CalVer version.
+
+## License
+
+Apache-2.0, as the model and Kokoro. The packages embed data under other licences (spaCy: MIT; espeak-ng-computed
+pronunciations; Unicode data): see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

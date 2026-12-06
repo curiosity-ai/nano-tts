@@ -91,7 +91,8 @@ internal sealed class SpacyTagger
     {
         int n = tokens.Count, W = _width, A = _attrs.Length;
         if (n == 0) return [];
-        var X = new float[n * A * W];
+        using var xp = new Pooled<float>(n * A * W, clear: true);
+        var X = xp.Span;
         Span<uint> h = stackalloc uint[4];
         for (int i = 0; i < n; i++)
         {
@@ -109,36 +110,38 @@ internal sealed class SpacyTagger
                     var a => throw new NotSupportedException(a),
                 };
                 Hashing.ThincHash(key, _seeds[j], h);
-                var dst = X.AsSpan((i * A + j) * W, W);
+                var dst = X.Slice((i * A + j) * W, W);
                 for (int k = 0; k < 4; k++)
                     TensorPrimitives.Add(dst, _embed[j].AsSpan((int)(h[k] % (uint)_rows[j]) * W, W), dst);
             }
         }
         int P = _pad, rowsP = n + 2 * P;
-        var Y = new float[rowsP * W];
-        var tmp = new float[rowsP * 3 * W];
-        MaxoutForward(_proj, X, Y.AsSpan(P * W), n, tmp);
-        LayerNorm(Y.AsSpan(P * W, n * W), n, W, _projG, _projB);
-        var win = new float[rowsP * 3 * W];
-        var d = new float[rowsP * W];
+        using var yp = new Pooled<float>(rowsP * W, clear: true);
+        using var tp = new Pooled<float>(rowsP * 3 * W);
+        using var wp = new Pooled<float>(rowsP * 3 * W);
+        using var dp = new Pooled<float>(rowsP * W);
+        Span<float> Y = yp.Span, tmp = tp.Span, win = wp.Span, d = dp.Span;
+        MaxoutForward(_proj, X, Y[(P * W)..], n, tmp);
+        LayerNorm(Y.Slice(P * W, n * W), n, W, _projG, _projB);
         for (int l = 0; l < _depth; l++)
         {
-            Array.Clear(win);
+            win.Clear();
             for (int r = 0; r < rowsP; r++)
             {
-                if (r > 0) Y.AsSpan((r - 1) * W, W).CopyTo(win.AsSpan(r * 3 * W, W));
-                Y.AsSpan(r * W, W).CopyTo(win.AsSpan(r * 3 * W + W, W));
-                if (r + 1 < rowsP) Y.AsSpan((r + 1) * W, W).CopyTo(win.AsSpan(r * 3 * W + 2 * W, W));
+                if (r > 0) Y.Slice((r - 1) * W, W).CopyTo(win.Slice(r * 3 * W, W));
+                Y.Slice(r * W, W).CopyTo(win.Slice(r * 3 * W + W, W));
+                if (r + 1 < rowsP) Y.Slice((r + 1) * W, W).CopyTo(win.Slice(r * 3 * W + 2 * W, W));
             }
             MaxoutForward(_enc[l], win, d, rowsP, tmp);
             LayerNorm(d, rowsP, W, _encG[l], _encB[l]);
             TensorPrimitives.Add(Y, d, Y);
         }
-        var logits = new float[n * _labels.Length];
-        _tagger.Forward(Y.AsSpan(P * W, n * W), logits, n);
+        using var lp = new Pooled<float>(n * _labels.Length);
+        var logits = lp.Span;
+        _tagger.Forward(Y.Slice(P * W, n * W), logits, n);
         var tags = new string[n];
         for (int i = 0; i < n; i++)
-            tags[i] = _labels[TensorPrimitives.IndexOfMax(logits.AsSpan(i * _labels.Length, _labels.Length))];
+            tags[i] = _labels[TensorPrimitives.IndexOfMax(logits.Slice(i * _labels.Length, _labels.Length))];
         return tags;
     }
 }

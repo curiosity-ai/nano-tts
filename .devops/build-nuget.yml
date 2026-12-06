@@ -1,0 +1,92 @@
+# Builds, tests and publishes the NanoTts packages to nuget.org.
+# The model weights, voices and front-end data are downloaded from Hugging Face at a pinned revision during the build
+# (build/NanoTts.Data.targets) and embedded in the packages; their SHA-256 hashes are checked.
+variables:
+  solution: './NanoTts.slnx'
+  buildConfiguration: 'Release'
+  targetVersion: yy.M.$(build.buildId)
+  packages: 'src/NanoTts/NanoTts.csproj;src/NanoTts.English/NanoTts.English.csproj;src/NanoTts.English.US/NanoTts.English.US.csproj;src/NanoTts.English.GB/NanoTts.English.GB.csproj'
+
+trigger:
+  branches:
+    include:
+    - main
+    - master
+  paths:
+    exclude:
+    - README.md
+    - tools/*
+
+pool:
+  vmImage: 'windows-latest'
+
+steps:
+- task: NuGetToolInstaller@1
+  displayName: 'Install NuGet 7.6 or later (API key service connections need it)'
+  inputs:
+    versionSpec: '>=7.6.0'
+    checkLatest: true
+
+- task: PowerShell@2
+  displayName: 'Create CalVer Version'
+  inputs:
+    targetType: 'inline'
+    script: |
+      $dottedDate = (Get-Date).ToString("yy.M")
+      $buildID = $($env:BUILD_BUILDID)
+      $modBuildID = [int]$buildID % 65536  # ensure fits in int16
+      $newTargetVersion = "$dottedDate.$modBuildID"
+      Write-Host "##vso[task.setvariable variable=targetVersion;]$newTargetVersion"
+      Write-Host "Updated targetVersion to '$newTargetVersion'"
+
+- task: UseDotNet@2
+  displayName: 'Use .NET 11.0 SDK'
+  inputs:
+    packageType: sdk
+    version: 11.x
+    includePreviewVersions: false
+    installationPath: $(Agent.ToolsDirectory)\dotnet
+
+- task: Cache@2
+  displayName: 'Cache the pinned Hugging Face files'
+  inputs:
+    key: 'nanotts-hf | Directory.Build.props'
+    path: artifacts/hf
+
+- task: DotNetCoreCLI@2
+  displayName: 'restore'
+  inputs:
+    command: 'restore'
+    projects: '$(solution)'
+
+- task: DotNetCoreCLI@2
+  displayName: 'build'
+  inputs:
+    command: 'build'
+    projects: '$(solution)'
+    arguments: '-c $(buildConfiguration) --no-restore /p:Version=$(targetVersion) /p:LangVersion=latest'
+
+- task: DotNetCoreCLI@2
+  displayName: 'test (layer-by-layer and front-end parity with the reference)'
+  inputs:
+    command: 'test'
+    projects: 'tests/NanoTts.Tests/NanoTts.Tests.csproj'
+    arguments: '-c $(buildConfiguration) --no-build'
+
+- task: DotNetCoreCLI@2
+  displayName: 'pack'
+  inputs:
+    command: 'pack'
+    packagesToPack: '$(packages)'
+    versioningScheme: 'off'
+    configuration: '$(buildConfiguration)'
+    buildProperties: 'Version="$(targetVersion)";LangVersion="latest"'
+    nobuild: true
+
+- task: NuGetCommand@2
+  displayName: 'push nuget'
+  inputs:
+    command: 'push'
+    packagesToPush: '$(Build.ArtifactStagingDirectory)/**/*.nupkg'
+    nuGetFeedType: 'external'
+    publishFeedCredentials: 'nuget-curiosity-org'

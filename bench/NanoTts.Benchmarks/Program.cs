@@ -11,6 +11,7 @@ if (args.Length > 0 && args[0] == "profile")
     Profile.Run(seconds);
     return;
 }
+if (args.Length > 0 && args[0] == "frontend") { FrontendProfile.Run(); return; }
 if (args.Length > 0 && args[0] == "micro")
 {
     foreach (int F in new[] { 186, 1272, 1277 })
@@ -92,5 +93,21 @@ internal static class Micro
         var sw = Stopwatch.StartNew();
         for (int i = 0; i < reps; i++) a();
         Console.WriteLine($"    {name,-28} {sw.Elapsed.TotalMilliseconds / reps,8:F3} ms");
+    }
+}
+
+internal sealed class FrontendProfile : TtsBenchmark
+{
+    public static void Run()
+    {
+        foreach (var text in new[] { Sentence, Paragraph })
+        {
+            for (int i = 0; i < 20; i++) Tts.Prepare(text).Count();
+            long a0 = GC.GetAllocatedBytesForCurrentThread();
+            var sw = Stopwatch.StartNew();
+            int runs = 0;
+            while (sw.Elapsed.TotalSeconds < 2) { Tts.Prepare(text).Count(); runs++; }
+            Console.WriteLine($"frontend {text.Length,4} chars: {sw.Elapsed.TotalMilliseconds / runs:F3} ms/run, {(GC.GetAllocatedBytesForCurrentThread() - a0) / runs} B/run");
+        }
     }
 }
