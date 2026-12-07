@@ -3,12 +3,36 @@ https://huggingface.co/drmhse/nano-edge-tts-standalone. Not part of the build: r
 
     python tools/data/build_data.py [--cache DIR]
 
-Downloads each file once into the cache (default: artifacts/hf/<revision>/), checks its SHA-256, then writes data/:
-float32 safetensors are stored as float16 (the loader widens them back; values are rounded to 11 significant bits) and
-voices.safetensors is split by accent. Text files are copied as they are. Needs numpy only.
+Downloads each file once into the cache (default: artifacts/hf/<revision>/), checks its SHA-256, then writes data/.
+Large files are compressed with Brotli (.br, which .NET reads with its built-in BrotliStream):
+
+- safetensors: float32 stored as float16 (the loader widens them back; values are rounded to 11 significant bits). Each
+  float16 tensor's bytes are split into a plane of high bytes then one of low bytes, and for the voices each row is
+  stored as its difference from the previous row (as 16-bit integers, mod 2^16): the header's "nanotts.layout" metadata
+  says which. It is a safetensors file again once those are undone. voices.safetensors is split by accent.
+- word tables (lexicons, espeak-ng pronunciations): the .ntw format below, about half the size of the gzipped TSV.
+- tokenizer.json: as it is, compressed; the small files are copied.
+
+Every output is decoded again and checked against its source. Needs numpy and brotli (pip install numpy brotli).
+
+The .ntw word table, before compression:
+
+    NTW1                          magic and version
+    <metadata JSON>\\n             source, source_sha256; tsv_sha256, tsv_bytes, lines (of the TSV it encodes)
+    <symbols>\\n                   the characters the values are made of (UTF-8); symbol i is written as byte 32 + i
+    <groups: 1 byte>
+    then per group: <tag>\\n <entries: int32 LE> and per entry
+        <p: 1 byte> <value suffix: symbol bytes> \\t <q: 1 byte> <key suffix: UTF-8> \\n
+
+The value is the previous entry's first p symbols followed by the suffix, the key the previous key's first q bytes
+followed by the suffix (both start empty in each group). Value bytes are at least 32 and keys hold no tab or newline,
+so the separators are unambiguous. The TSV encoded has one line per entry, in file order: "tag\\tkey\\tvalue", or
+"key\\tvalue" when the tag is empty.
 """
 import argparse
+import gzip
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -16,6 +40,7 @@ import struct
 import sys
 import urllib.request
 
+import brotli
 import numpy as np
 
 REPO = 'drmhse/nano-edge-tts-standalone'
@@ -37,23 +62,26 @@ UPSTREAM = {
     'frontend/espeak-gb.tsv.gz': '0b739a978f9982050e8f64ce7bad038710006d86b3d4f135547e31a9af4a75e2',
 }
 
+PLANAR, VOICES = ('planar',), ('rowdelta', 'planar')
+
 # data/ path -> (upstream path, how)
 OUTPUTS = {
-    'model/nano-tts.safetensors': ('nano-tts.safetensors', 'f16'),
+    'model/nano-tts.safetensors.br': ('nano-tts.safetensors', PLANAR),
     'model/config.json': ('config.json', 'copy'),
-    'en/tokenizer.json': ('frontend/tokenizer.json', 'copy'),
+    'en/tokenizer.json.br': ('frontend/tokenizer.json', 'brotli'),
     'en/tagger.json': ('frontend/tagger.json', 'copy'),
-    'en/tagger.safetensors': ('frontend/tagger.safetensors', 'f16'),
-    'en/g2p.safetensors': ('frontend/g2p.safetensors', 'f16'),
+    'en/tagger.safetensors.br': ('frontend/tagger.safetensors', PLANAR),
+    'en/g2p.safetensors.br': ('frontend/g2p.safetensors', PLANAR),
     'en/g2p.LICENSE': ('frontend/g2p.LICENSE', 'copy'),
-    'en-us/lexicon.tsv.gz': ('frontend/lexicon-us.tsv.gz', 'copy'),
-    'en-us/espeak.tsv.gz': ('frontend/espeak-us.tsv.gz', 'copy'),
-    'en-us/voices.safetensors': ('voices.safetensors', ('af_', 'am_')),
-    'en-gb/lexicon.tsv.gz': ('frontend/lexicon-gb.tsv.gz', 'copy'),
-    'en-gb/espeak.tsv.gz': ('frontend/espeak-gb.tsv.gz', 'copy'),
-    'en-gb/voices.safetensors': ('voices.safetensors', ('bf_', 'bm_')),
+    'en-us/lexicon.ntw.br': ('frontend/lexicon-us.tsv.gz', 'words'),
+    'en-us/espeak.ntw.br': ('frontend/espeak-us.tsv.gz', 'words'),
+    'en-us/voices.safetensors.br': ('voices.safetensors', ('af_', 'am_')),
+    'en-gb/lexicon.ntw.br': ('frontend/lexicon-gb.tsv.gz', 'words'),
+    'en-gb/espeak.ntw.br': ('frontend/espeak-gb.tsv.gz', 'words'),
+    'en-gb/voices.safetensors.br': ('voices.safetensors', ('bf_', 'bm_')),
 }
 
+LAYOUT = 'nanotts.layout'
 DTYPES = {'F32': np.float32, 'F16': np.float16, 'I32': np.int32, 'I64': np.int64}
 NAMES = {np.dtype(v): k for k, v in DTYPES.items()}
 
@@ -80,34 +108,61 @@ def fetch(cache, name):
     return path
 
 
+def compress(b):
+    return brotli.compress(b, quality=11, lgwin=24)
+
+
+# ------------------------------------------------------------------------------------------------------ safetensors
+
 def read_safetensors(path):
+    """A safetensors file, or a .br one of data/ with its layout undone -> {name: array}."""
     b = open(path, 'rb').read()
+    if path.endswith('.br'):
+        b = brotli.decompress(b)
     n = struct.unpack('<Q', b[:8])[0]
     header = json.loads(b[8:8 + n])
+    layout = header.get('__metadata__', {}).get(LAYOUT, '').split(',')
     tensors = {}
     for k, v in header.items():
         if k == '__metadata__':
             continue
         a, e = v['data_offsets']
-        tensors[k] = np.frombuffer(b[8 + n + a:8 + n + e], dtype=DTYPES[v['dtype']]).reshape(v['shape'])
+        raw = b[8 + n + a:8 + n + e]
+        if v['dtype'] == 'F16' and 'planar' in layout:
+            m = len(raw) // 2
+            hi = np.frombuffer(raw[:m], np.uint8).astype(np.uint16)
+            raw = ((hi << 8) | np.frombuffer(raw[m:], np.uint8)).astype('<u2').tobytes()
+        t = np.frombuffer(raw, dtype=DTYPES[v['dtype']]).reshape(v['shape'])
+        if v['dtype'] == 'F16' and 'rowdelta' in layout and t.ndim >= 2:
+            rows = t.view(np.uint16).reshape(t.shape[0], -1)
+            t = np.cumsum(rows, axis=0, dtype=np.uint16).view(np.float16).reshape(t.shape)
+        tensors[k] = t
     return tensors
 
 
-def write_safetensors(path, tensors, metadata):
+def write_safetensors(path, tensors, metadata, layout=()):
+    """Writes a safetensors file; with a layout its float16 tensors are stored so and the file is Brotli-compressed."""
+    if layout:
+        metadata = dict(metadata, **{LAYOUT: ','.join(layout)})
     header, offset, blobs = {'__metadata__': metadata}, 0, []
     for k in sorted(tensors):
         t = np.ascontiguousarray(tensors[k])
         blob = t.astype(t.dtype.newbyteorder('<')).tobytes()
+        if t.dtype == np.float16 and layout:
+            bits = t.view(np.uint16)
+            if 'rowdelta' in layout and t.ndim >= 2:
+                rows = bits.reshape(t.shape[0], -1)
+                bits = np.concatenate([rows[:1], rows[1:] - rows[:-1]])  # uint16: mod 2^16
+            bits = bits.ravel()
+            blob = (bits >> 8).astype(np.uint8).tobytes() + (bits & 0xff).astype(np.uint8).tobytes()
         header[k] = {'dtype': NAMES[t.dtype], 'shape': list(t.shape), 'data_offsets': [offset, offset + len(blob)]}
         blobs.append(blob)
         offset += len(blob)
     h = json.dumps(header, separators=(',', ':')).encode()
     h += b' ' * (-len(h) % 8)
+    data = struct.pack('<Q', len(h)) + h + b''.join(blobs)
     with open(path, 'wb') as f:
-        f.write(struct.pack('<Q', len(h)))
-        f.write(h)
-        for blob in blobs:
-            f.write(blob)
+        f.write(compress(data) if layout else data)
 
 
 def to_f16(tensors):
@@ -120,6 +175,82 @@ def to_f16(tensors):
         out[k] = t
     return out
 
+
+# ------------------------------------------------------------------------------------------------------ word tables
+
+def common_prefix(a, b):
+    k, n = 0, min(len(a), len(b), 255)
+    while k < n and a[k] == b[k]:
+        k += 1
+    return k
+
+
+def write_words(path, tsv, metadata):
+    """A TSV word table ("key\\tvalue" or "tag\\tkey\\tvalue" lines, each tag's lines together) -> .ntw.br."""
+    lines = tsv.decode('utf-8').split('\n')
+    if lines[-1] == '':
+        lines.pop()
+    rows = [line.split('\t') for line in lines]
+    width = len(rows[0])
+    if width not in (2, 3) or any(len(r) != width for r in rows):
+        sys.exit(f'{path}: not a TSV of two or three columns')
+    groups = []  # (tag, [(key, value)])
+    for r in rows:
+        tag, key, value = ('', r[0], r[1]) if width == 2 else r
+        if not groups or groups[-1][0] != tag:
+            groups.append((tag, []))
+        groups[-1][1].append((key, value))
+    if len({g[0] for g in groups}) != len(groups) or len(groups) > 255:
+        sys.exit(f'{path}: the lines of a tag are not together')
+    symbols = sorted({c for _, entries in groups for _, v in entries for c in v})
+    if len(symbols) > 223:
+        sys.exit(f'{path}: {len(symbols)} symbols, at most 223')
+    code = {c: 32 + i for i, c in enumerate(symbols)}
+    out = io.BytesIO()
+    out.write(b'NTW1')
+    meta = dict(metadata, tsv_sha256=hashlib.sha256(tsv).hexdigest(), tsv_bytes=len(tsv), lines=len(rows))
+    out.write(json.dumps(meta, separators=(',', ':')).encode() + b'\n')
+    out.write(''.join(symbols).encode() + b'\n')
+    out.write(bytes([len(groups)]))
+    for tag, entries in groups:
+        out.write(tag.encode() + b'\n')
+        out.write(struct.pack('<i', len(entries)))
+        pk = pv = b''
+        for key, value in entries:
+            k, v = key.encode(), bytes(code[c] for c in value)
+            p, q = common_prefix(pv, v), common_prefix(pk, k)
+            out.write(bytes([p]) + v[p:] + b'\t' + bytes([q]) + k[q:] + b'\n')
+            pk, pv = k, v
+    with open(path, 'wb') as f:
+        f.write(compress(out.getvalue()))
+
+
+def read_words(path):
+    """A .ntw.br file -> the TSV it encodes."""
+    b = brotli.decompress(open(path, 'rb').read())
+    if b[:4] != b'NTW1':
+        sys.exit(f'{path}: not a word table')
+    i = b.index(b'\n', 4) + 1
+    j = b.index(b'\n', i)
+    symbols = [c.encode() for c in b[i:j].decode()]
+    groups, i = b[j + 1], j + 2
+    out = io.BytesIO()
+    for _ in range(groups):
+        j = b.index(b'\n', i)
+        tag = b[i:j]
+        count, i = struct.unpack('<i', b[j + 1:j + 5])[0], j + 5
+        pk, pv = b'', b''
+        for _ in range(count):
+            t = b.index(b'\t', i + 1)
+            pv = pv[:b[i]] + b[i + 1:t]
+            e = b.index(b'\n', t + 2)
+            pk = pk[:b[t + 1]] + b[t + 2:e]
+            i = e + 1
+            out.write((tag + b'\t' if tag else b'') + pk + b'\t' + b''.join(symbols[c - 32] for c in pv) + b'\n')
+    return out.getvalue()
+
+
+# ------------------------------------------------------------------------------------------------------ main
 
 def main():
     root = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', '..'))
@@ -134,12 +265,26 @@ def main():
         meta = {'source': f'https://huggingface.co/{REPO}/blob/{REVISION}/{src}', 'source_sha256': UPSTREAM[src]}
         if how == 'copy':
             shutil.copyfile(path, dest)
-        elif how == 'f16':
-            write_safetensors(dest, to_f16(read_safetensors(path)), meta)
-        else:  # voices of one accent
-            voices = {k: v for k, v in read_safetensors(path).items() if k.startswith(how)}
-            write_safetensors(dest, to_f16(voices), meta)
-        print(f'{out:28s} {os.path.getsize(dest):>10,d} B')
+        elif how == 'brotli':
+            src_bytes = open(path, 'rb').read()
+            with open(dest, 'wb') as f:
+                f.write(compress(src_bytes))
+            assert brotli.decompress(open(dest, 'rb').read()) == src_bytes, dest
+        elif how == 'words':
+            tsv = gzip.decompress(open(path, 'rb').read())
+            write_words(dest, tsv, meta)
+            assert read_words(dest) == tsv, dest
+        else:  # float16 weights (a layout), or the voices of one accent (their name prefixes)
+            tensors = read_safetensors(path)
+            layout = how
+            if how not in (PLANAR, VOICES):
+                tensors, layout = {k: v for k, v in tensors.items() if k.startswith(how)}, VOICES
+            tensors = to_f16(tensors)
+            write_safetensors(dest, tensors, meta, layout)
+            back = read_safetensors(dest)
+            assert back.keys() == tensors.keys(), dest
+            assert all(np.array_equal(back[k].view(np.uint16), tensors[k].view(np.uint16)) for k in tensors), dest
+        print(f'{out:30s} {os.path.getsize(dest):>10,d} B')
 
 
 if __name__ == '__main__':

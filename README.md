@@ -11,7 +11,8 @@ A pure C# port of [nano-edge-tts-standalone](https://huggingface.co/drmhse/nano-
 - **Fast and allocation free.** About 110× real time on one CPU core (twice the PyTorch reference), and phonemes → audio
   allocates nothing once warm.
 - **Self-contained packages.** Weights, voices and front-end data are embedded; nothing is downloaded at run time.
-  Weights and voices are stored as float16 (half the size) and widened to float32 when loaded.
+  Weights and voices are stored as float16 (half the size) and widened to float32 when loaded; everything large is
+  Brotli-compressed in layouts that compress well.
 
 ## Packages
 
@@ -26,8 +27,8 @@ A pure C# port of [nano-edge-tts-standalone](https://huggingface.co/drmhse/nano-
 dotnet add package NanoTts.English.US     # or NanoTts.English.GB, or both
 ```
 
-The assemblies are about 6.7 MB (NanoTts), 5.3 MB (NanoTts.English), 12.1 MB (US) and 9.6 MB (GB), mostly embedded data;
-the compressed lexicons and espeak-ng tables (1.4–6.1 MB each) are now the larger part of the accent packages.
+The packages are 5.6 MB (NanoTts), 4.2 MB (NanoTts.English), 4.9 MB (US) and 4.5 MB (GB), almost all of it embedded data:
+one accent comes to about 15 MB with its dependencies.
 
 ## Usage
 
@@ -187,6 +188,8 @@ C# loader does), so the comparisons stay as tight as with the original weights:
   every chunk's graphemes, phonemes, model ids and tags.
 - **Text to audio** through the public API, and unit tests of the FFTs (against a naive DFT), the generator
   (against `torch.randn`) and the STFT round trip.
+- **The packaged data**: every word table decodes to the upstream TSV (its SHA-256 is in the table), and the safetensors
+  layouts decode exactly.
 
 **float16 against the original float32 weights.** On 16 sentences across 8 voices, the audio differs from that of the
 float32 weights by 1.3 dB of log-mel distance on average, about half of what changing the breath-noise seed does
@@ -201,10 +204,24 @@ dotnet build NanoTts.slnx -c Release
 dotnet test tests/NanoTts.Tests -c Release
 ```
 
-The data the packages embed is in [`data/`](data) (about 33 MB): nothing is downloaded during the build.
+The data the packages embed is in [`data/`](data) (19 MB): nothing is downloaded during the build.
 [`tools/data/build_data.py`](tools/data/build_data.py) made it from a pinned revision of the upstream repository: it
-downloads the files, checks their SHA-256, converts the float32 safetensors to float16 and splits the voices by accent
-(each converted file records its source and hash in its metadata). Run it again only to move to another revision.
+downloads the files, checks their SHA-256, converts them, decodes each result again to check it against its source,
+and records the source and its hash in each file. Run it again only to move to another revision. The formats, all
+compressed with Brotli (`.br`, read with .NET's built-in `BrotliStream`, no new dependency):
+
+| Data | Stored as | Upstream (gzip / raw) → here |
+|---|---|---|
+| Weights (model, tagger, g2p) | safetensors, float16, each tensor's high bytes then its low bytes | 13.1 / 6.3 / 3.3 MB → 5.5 / 2.7 / 1.4 MB |
+| Voices | the same, each of a table's 510 rows stored as its difference from the previous one | 14.6 MB → 1.1 (US) + 0.4 (GB) MB |
+| Lexicons, espeak-ng pronunciations | `.ntw`: entries front-coded (shared prefix with the previous word and pronunciation), phoneme symbols one byte each | 1.4–6.1 MB → 0.7–3.3 MB |
+| tokenizer.json, Unicode tables | as they are | 285 / 88 KB → 49 / 41 KB |
+
+The byte split and the row differences are recorded in the safetensors header (`"nanotts.layout"`) and undone by
+`SafeTensors.Load`; the `.ntw` format is described in `build_data.py`. MessagePack was tried and came out larger than
+these after compression. The cost is at load: the first synthesis in a process takes ~130 ms longer (~630 ms instead of
+~490 ms, all data loaded), mostly decompression; later calls are unaffected. `EnglishLanguage` still accepts upstream's
+`.tsv.gz` files and plain safetensors.
 
 `.devops/build-nuget.yml` is the Azure DevOps pipeline that builds and publishes the four packages with a CalVer
 version; it does not run the tests.

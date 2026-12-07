@@ -1,4 +1,4 @@
-"""Writes src/NanoTts.English/Data/unicode-norm.txt: what the C# front end needs of Python's unicodedata for NFKD / NFKC
+"""Writes src/NanoTts.English/Data/unicode-norm.txt(.br): what the C# front end needs of Python's unicodedata for NFKD / NFKC
 (string.Normalize is a no-op when .NET runs with invariant globalization, and this pins the Unicode version to Python's).
 
     D <cp> <cp> ...   full compatibility decomposition (NFKD) of one code point, where it differs from itself
@@ -22,5 +22,9 @@ for cp in range(0x110000):
     nd = u.normalize('NFD', c)
     if len(nd) == 2 and u.normalize('NFC', nd) == c and nd != c:
         out.append('P %X %X %X' % (ord(nd[0]), ord(nd[1]), cp))
-open(sys.argv[1], 'w', encoding='ascii').write(f'# unicodedata {u.unidata_version}\n' + '\n'.join(out) + '\n')
+text = (f'# unicodedata {u.unidata_version}\n' + '\n'.join(out) + '\n').encode('ascii')
+if sys.argv[1].endswith('.br'):  # as embedded: src/NanoTts.English/Data/unicode-norm.txt.br
+    import brotli
+    text = brotli.compress(text, quality=11, lgwin=24)
+open(sys.argv[1], 'wb').write(text)
 print(len(out), 'lines, unicode', u.unidata_version)

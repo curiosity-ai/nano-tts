@@ -17,10 +17,10 @@ from build_data import read_safetensors, write_safetensors  # noqa: E402
 
 DATA = os.path.join(ROOT, 'data')
 TARGETS = {
-    'nano-tts.safetensors': ['model/nano-tts.safetensors'],
-    'voices.safetensors': ['en-us/voices.safetensors', 'en-gb/voices.safetensors'],
-    'frontend/tagger.safetensors': ['en/tagger.safetensors'],
-    'frontend/g2p.safetensors': ['en/g2p.safetensors'],
+    'nano-tts.safetensors': ['model/nano-tts.safetensors.br'],
+    'voices.safetensors': ['en-us/voices.safetensors.br', 'en-gb/voices.safetensors.br'],
+    'frontend/tagger.safetensors': ['en/tagger.safetensors.br'],
+    'frontend/g2p.safetensors': ['en/g2p.safetensors.br'],
 }
 
 folder = sys.argv[1]

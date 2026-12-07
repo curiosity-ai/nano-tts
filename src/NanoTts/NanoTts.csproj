@@ -20,7 +20,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="$(NanoTtsData)model/nano-tts.safetensors" LogicalName="NanoTts.nano-tts.safetensors" />
+    <EmbeddedResource Include="$(NanoTtsData)model/nano-tts.safetensors.br" LogicalName="NanoTts.nano-tts.safetensors.br" />
     <EmbeddedResource Include="$(NanoTtsData)model/config.json" LogicalName="NanoTts.config.json" />
     <None Include="$(NanoTtsRoot)README.md" Pack="true" PackagePath="\" />
     <None Include="$(NanoTtsRoot)LICENSE" Pack="true" PackagePath="\" />

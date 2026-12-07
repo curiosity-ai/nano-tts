@@ -5,11 +5,10 @@ The NanoTts packages are a C# port of other people's work and embed their data. 
 ## nano-edge-tts-standalone (model weights, configuration, voices, packaged front end)
 
 <https://huggingface.co/drmhse/nano-edge-tts-standalone>, revision `74ec0d16e3271ff5db552502651ce0b98c6fe6a1`, by Mike
-Chumba. Apache License 2.0. The NanoTts package embeds `nano-tts.safetensors` (converted to float16) and `config.json`;
-the English packages embed the files of its `frontend/` folder (`tagger.safetensors` and `g2p.safetensors` converted to
-float16) and the accent's voices of `voices.safetensors` (float16). The converted files are in this repository's `data/`
-folder. This port follows `nano_tts.py` and
-`nano_frontend.py` of that repository.
+Chumba. Apache License 2.0. The NanoTts package embeds `nano-tts.safetensors` and `config.json`; the English packages
+embed the files of its `frontend/` folder and the accent's voices of `voices.safetensors`. They are converted (float16
+weights, compressed layouts of the same content; see the README) and kept in this repository's `data/` folder. This
+port follows `nano_tts.py` and `nano_frontend.py` of that repository.
 
 ## Kokoro-82M and misaki
 

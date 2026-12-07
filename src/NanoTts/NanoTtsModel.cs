@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Buffers;
 using System.Reflection;
 using NanoTts.Model;
@@ -38,7 +39,7 @@ public sealed class NanoTtsModel
     {
         var asm = typeof(NanoTtsModel).Assembly;
         using var cfg = Open(asm, "NanoTts.config.json");
-        using var weights = Open(asm, "NanoTts.nano-tts.safetensors");
+        using var weights = Open(asm, "NanoTts.nano-tts.safetensors.br");
         return Load(weights, cfg);
     });
 
@@ -56,8 +57,12 @@ public sealed class NanoTtsModel
         return Load(w, c);
     }
 
-    internal static Stream Open(Assembly asm, string name) =>
-        asm.GetManifestResourceStream(name) ?? throw new FileNotFoundException($"Embedded resource '{name}' not found in {asm.GetName().Name}.");
+    /// <summary>An embedded resource; one whose name ends in .br is decompressed (Brotli) as it is read.</summary>
+    internal static Stream Open(Assembly asm, string name)
+    {
+        var s = asm.GetManifestResourceStream(name) ?? throw new FileNotFoundException($"Embedded resource '{name}' not found in {asm.GetName().Name}.");
+        return name.EndsWith(".br", StringComparison.Ordinal) ? new BrotliStream(s, CompressionMode.Decompress) : s;
+    }
 
     /// <summary>Phoneme ids (with the 0 boundary at both ends), one tag id per phoneme, and a style row of
     /// <see cref="StyleDim"/> floats → float32 audio at <see cref="SampleRate"/>.</summary>

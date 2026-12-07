@@ -13,9 +13,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="$(NanoTtsData)en-gb/lexicon.tsv.gz" LogicalName="NanoTts.English.GB.lexicon.tsv.gz" />
-    <EmbeddedResource Include="$(NanoTtsData)en-gb/espeak.tsv.gz" LogicalName="NanoTts.English.GB.espeak.tsv.gz" />
-    <EmbeddedResource Include="$(NanoTtsData)en-gb/voices.safetensors" LogicalName="NanoTts.English.GB.voices.safetensors" />
+    <EmbeddedResource Include="$(NanoTtsData)en-gb/lexicon.ntw.br" LogicalName="NanoTts.English.GB.lexicon.ntw.br" />
+    <EmbeddedResource Include="$(NanoTtsData)en-gb/espeak.ntw.br" LogicalName="NanoTts.English.GB.espeak.ntw.br" />
+    <EmbeddedResource Include="$(NanoTtsData)en-gb/voices.safetensors.br" LogicalName="NanoTts.English.GB.voices.safetensors.br" />
     <None Include="$(NanoTtsRoot)README.md" Pack="true" PackagePath="\" />
     <None Include="$(NanoTtsRoot)LICENSE" Pack="true" PackagePath="\" />
     <None Include="$(NanoTtsRoot)THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="\" />

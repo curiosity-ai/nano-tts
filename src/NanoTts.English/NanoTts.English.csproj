@@ -20,11 +20,11 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Data\unicode-norm.txt.gz" LogicalName="NanoTts.English.unicode-norm.txt.gz" />
-    <EmbeddedResource Include="$(NanoTtsData)en/tokenizer.json" LogicalName="NanoTts.English.tokenizer.json" />
+    <EmbeddedResource Include="Data\unicode-norm.txt.br" LogicalName="NanoTts.English.unicode-norm.txt.br" />
+    <EmbeddedResource Include="$(NanoTtsData)en/tokenizer.json.br" LogicalName="NanoTts.English.tokenizer.json.br" />
     <EmbeddedResource Include="$(NanoTtsData)en/tagger.json" LogicalName="NanoTts.English.tagger.json" />
-    <EmbeddedResource Include="$(NanoTtsData)en/tagger.safetensors" LogicalName="NanoTts.English.tagger.safetensors" />
-    <EmbeddedResource Include="$(NanoTtsData)en/g2p.safetensors" LogicalName="NanoTts.English.g2p.safetensors" />
+    <EmbeddedResource Include="$(NanoTtsData)en/tagger.safetensors.br" LogicalName="NanoTts.English.tagger.safetensors.br" />
+    <EmbeddedResource Include="$(NanoTtsData)en/g2p.safetensors.br" LogicalName="NanoTts.English.g2p.safetensors.br" />
     <None Include="$(NanoTtsRoot)README.md" Pack="true" PackagePath="\" />
     <None Include="$(NanoTtsRoot)LICENSE" Pack="true" PackagePath="\" />
     <None Include="$(NanoTtsRoot)THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="\" />
