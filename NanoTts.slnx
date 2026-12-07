@@ -17,7 +17,6 @@
   </Folder>
   <Folder Name="/build/">
     <File Path="Directory.Build.props" />
-    <File Path="build/NanoTts.Data.targets" />
     <File Path=".devops/build-nuget.yml" />
   </Folder>
 </Solution>

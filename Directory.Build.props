@@ -9,10 +9,9 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <NanoTtsRoot>$(MSBuildThisFileDirectory)</NanoTtsRoot>
 
-    <!-- The upstream model, pinned: https://huggingface.co/drmhse/nano-edge-tts-standalone -->
-    <NanoTtsHfRepo>drmhse/nano-edge-tts-standalone</NanoTtsHfRepo>
-    <NanoTtsHfRevision>74ec0d16e3271ff5db552502651ce0b98c6fe6a1</NanoTtsHfRevision>
-    <NanoTtsDataDir>$(NanoTtsRoot)artifacts/hf/$(NanoTtsHfRevision)/</NanoTtsDataDir>
+    <!-- The model, voices and front-end data embedded in the packages: built from a pinned revision of
+         https://huggingface.co/drmhse/nano-edge-tts-standalone by tools/data/build_data.py (weights in float16). -->
+    <NanoTtsData>$(NanoTtsRoot)data/</NanoTtsData>
 
     <!-- NuGet metadata shared by every package -->
     <Company>Curiosity GmbH</Company>

@@ -11,6 +11,7 @@ A pure C# port of [nano-edge-tts-standalone](https://huggingface.co/drmhse/nano-
 - **Fast and allocation free.** About 110× real time on one CPU core (twice the PyTorch reference), and phonemes → audio
   allocates nothing once warm.
 - **Self-contained packages.** Weights, voices and front-end data are embedded; nothing is downloaded at run time.
+  Weights and voices are stored as float16 (half the size) and widened to float32 when loaded.
 
 ## Packages
 
@@ -24,6 +25,9 @@ A pure C# port of [nano-edge-tts-standalone](https://huggingface.co/drmhse/nano-
 ```
 dotnet add package NanoTts.English.US     # or NanoTts.English.GB, or both
 ```
+
+The assemblies are about 6.7 MB (NanoTts), 5.3 MB (NanoTts.English), 12.1 MB (US) and 9.6 MB (GB), mostly embedded data;
+the compressed lexicons and espeak-ng tables (1.4–6.1 MB each) are now the larger part of the accent packages.
 
 ## Usage
 
@@ -173,7 +177,8 @@ The PyTorch reference takes ~45 ms for the sentence on the same machine. Where t
 ## Validation
 
 `tests/NanoTts.Tests` checks the port against fixtures written by the reference implementation
-([`tools/reference`](tools/reference)):
+([`tools/reference`](tools/reference)) running on the same float16 weights as the packages (widened to float32, as the
+C# loader does), so the comparisons stay as tight as with the original weights:
 
 - **Every layer** of both test sentences: the text side (embedding, convolutions, each attention repeat, durations,
   prosody), the mapper's blocks, the renderer's F0 bend, pulse train, noise, creak, STFTs, network blocks, gains and
@@ -183,6 +188,12 @@ The PyTorch reference takes ~45 ms for the sentence on the same machine. Where t
 - **Text to audio** through the public API, and unit tests of the FFTs (against a naive DFT), the generator
   (against `torch.randn`) and the STFT round trip.
 
+**float16 against the original float32 weights.** On 16 sentences across 8 voices, the audio differs from that of the
+float32 weights by 1.3 dB of log-mel distance on average, about half of what changing the breath-noise seed does
+(2.4 dB). Most of it comes from the model weights; the voices alone account for 0.6 dB. In one sentence of the 16 a
+rounded phoneme duration flipped, making it 2 frames (25 ms) shorter. The front end's tags and phonemes are identical
+on the whole 142-sentence corpus.
+
 ## Building
 
 ```
@@ -190,9 +201,13 @@ dotnet build NanoTts.slnx -c Release
 dotnet test tests/NanoTts.Tests -c Release
 ```
 
-The first build downloads the pinned upstream files (revision in `Directory.Build.props`) to `artifacts/hf/`, checks
-their SHA-256 and embeds them; later builds reuse them. `.devops/build-nuget.yml` is the Azure DevOps pipeline that
-builds, tests and publishes the four packages with a CalVer version.
+The data the packages embed is in [`data/`](data) (about 33 MB): nothing is downloaded during the build.
+[`tools/data/build_data.py`](tools/data/build_data.py) made it from a pinned revision of the upstream repository: it
+downloads the files, checks their SHA-256, converts the float32 safetensors to float16 and splits the voices by accent
+(each converted file records its source and hash in its metadata). Run it again only to move to another revision.
+
+`.devops/build-nuget.yml` is the Azure DevOps pipeline that builds and publishes the four packages with a CalVer
+version; it does not run the tests.
 
 ## License
 

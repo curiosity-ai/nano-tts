@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Numerics.Tensors;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 
@@ -26,7 +27,8 @@ public sealed class TensorData
 }
 
 /// <summary>Reads the safetensors format (https://huggingface.co/docs/safetensors): an 8-byte header length, a JSON header,
-/// then the raw little-endian tensor bytes. Only F32 tensors are needed by this model; F16/BF16 are widened.</summary>
+/// then the raw little-endian tensor bytes. F32 tensors are read as they are; F16 (how the packages store their weights)
+/// and BF16 are widened to float32 on load.</summary>
 public static class SafeTensors
 {
     public static Dictionary<string, TensorData> Load(Stream stream)
@@ -74,11 +76,12 @@ public static class SafeTensors
                     if (bytes != count * 2) throw new InvalidDataException($"Bad size for {e.Name}.");
                     if (scratch is null || scratch.Length < bytes) scratch = new byte[bytes];
                     stream.ReadExactly(scratch.AsSpan(0, bytes));
-                    for (int i = 0; i < count; i++)
-                    {
-                        ushort v = BinaryPrimitives.ReadUInt16LittleEndian(scratch.AsSpan(2 * i));
-                        data[i] = e.Dtype == "F16" ? (float)BitConverter.UInt16BitsToHalf(v) : BitConverter.Int32BitsToSingle(v << 16);
-                    }
+                    var bits = MemoryMarshal.Cast<byte, ushort>(scratch.AsSpan(0, bytes));
+                    if (!BitConverter.IsLittleEndian) BinaryPrimitives.ReverseEndianness(bits, bits);
+                    if (e.Dtype == "F16")
+                        TensorPrimitives.ConvertToSingle(MemoryMarshal.Cast<ushort, Half>(bits), data); // SIMD widening
+                    else
+                        for (int i = 0; i < count; i++) data[i] = BitConverter.Int32BitsToSingle(bits[i] << 16);
                     break;
                 default:
                     throw new NotSupportedException($"dtype {e.Dtype} of {e.Name}");

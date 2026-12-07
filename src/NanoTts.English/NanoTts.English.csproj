@@ -21,15 +21,12 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Data\unicode-norm.txt.gz" LogicalName="NanoTts.English.unicode-norm.txt.gz" />
-    <NanoTtsData Include="frontend/tokenizer.json" Sha256="a77a7cd75d30205d793974c1f0630480d56c3f710fa43256dbb17861ea812202" LogicalName="NanoTts.English.tokenizer.json" />
-    <NanoTtsData Include="frontend/tagger.json" Sha256="0298b01f19d2a6b54e3c7d52a372b9d16eafcfe41a8ea1dd1f5ee84867c8376a" LogicalName="NanoTts.English.tagger.json" />
-    <NanoTtsData Include="frontend/tagger.safetensors" Sha256="f22b72c88cb801ad28621ace4b607815e87a08f3388a62d521773ebfb472ca4a" LogicalName="NanoTts.English.tagger.safetensors" />
-    <NanoTtsData Include="frontend/g2p.safetensors" Sha256="a6d11170f62732f85dd5187031320973a994cc2893697bab62512f488c44cd38" LogicalName="NanoTts.English.g2p.safetensors" />
-    <NanoTtsData Include="frontend/g2p.LICENSE" Sha256="b40930bbcf80744c86c46a12bc9da056641d722716c378f5659b9e555ef833e1" Embed="false" />
+    <EmbeddedResource Include="$(NanoTtsData)en/tokenizer.json" LogicalName="NanoTts.English.tokenizer.json" />
+    <EmbeddedResource Include="$(NanoTtsData)en/tagger.json" LogicalName="NanoTts.English.tagger.json" />
+    <EmbeddedResource Include="$(NanoTtsData)en/tagger.safetensors" LogicalName="NanoTts.English.tagger.safetensors" />
+    <EmbeddedResource Include="$(NanoTtsData)en/g2p.safetensors" LogicalName="NanoTts.English.g2p.safetensors" />
     <None Include="$(NanoTtsRoot)README.md" Pack="true" PackagePath="\" />
     <None Include="$(NanoTtsRoot)LICENSE" Pack="true" PackagePath="\" />
     <None Include="$(NanoTtsRoot)THIRD-PARTY-NOTICES.md" Pack="true" PackagePath="\" />
   </ItemGroup>
-
-  <Import Project="$(NanoTtsRoot)build/NanoTts.Data.targets" />
 </Project>
