@@ -7,9 +7,9 @@ public static class AmericanEnglish
     {
         var asm = typeof(AmericanEnglish).Assembly;
         return new EnglishLanguage(false,
-            () => SharedEnglishData.Open(asm, "NanoTts.English.US.lexicon.tsv.gz"),
-            () => SharedEnglishData.Open(asm, "NanoTts.English.US.espeak.tsv.gz"),
-            () => SharedEnglishData.Open(asm, "NanoTts.English.US.voices.safetensors"),
+            () => SharedEnglishData.Open(asm, "NanoTts.English.US.lexicon.ntw.br"),
+            () => SharedEnglishData.Open(asm, "NanoTts.English.US.espeak.ntw.br"),
+            () => SharedEnglishData.Open(asm, "NanoTts.English.US.voices.safetensors.br"),
             "af_heart");
     });
 

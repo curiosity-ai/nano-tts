@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.IO.Compression;
 using System.Text;
 
 namespace NanoTts.English;
@@ -136,9 +135,7 @@ internal static class Py
         var d = new Dictionary<int, int[]>();
         var c = new Dictionary<int, int>();
         var p = new Dictionary<long, int>();
-        using var s = typeof(Py).Assembly.GetManifestResourceStream("NanoTts.English.unicode-norm.txt.gz")
-            ?? throw new FileNotFoundException("unicode-norm.txt.gz");
-        using var r = new StreamReader(new GZipStream(s, CompressionMode.Decompress), Encoding.ASCII);
+        using var r = new StreamReader(NanoTtsModel.Open(typeof(Py).Assembly, "NanoTts.English.unicode-norm.txt.br"), Encoding.ASCII);
         string? line;
         while ((line = r.ReadLine()) is not null)
         {

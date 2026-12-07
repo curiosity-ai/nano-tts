@@ -1,10 +1,10 @@
-using System.IO.Compression;
 using System.Text;
 
 namespace NanoTts.English;
 
 /// <summary>
-/// espeak-ng's pronunciations precomputed for ~800k words (espeak-{us,gb}.tsv.gz: "word\tphonemes" lines in byte order).
+/// espeak-ng's pronunciations precomputed for ~800k words ("word\tphonemes" lines in byte order; stored as a word table,
+/// see <see cref="WordTable"/>).
 /// Kept as one UTF-8 blob plus line offsets and searched by binary search, so the table costs ~20 MB instead of a
 /// dictionary's ~100 MB. Loaded on first use: only words outside misaki's lexicons reach it.
 /// </summary>
@@ -17,21 +17,11 @@ internal sealed class EspeakTable
         _table = new(() => open is null ? ([], []) : Load(open()), LazyThreadSafetyMode.ExecutionAndPublication);
     }
 
-    private static (byte[], int[]) Load(Stream gz)
+    private static (byte[], int[]) Load(Stream stream)
     {
-        using var ms = new MemoryStream();
-        using (var z = new GZipStream(gz, CompressionMode.Decompress)) z.CopyTo(ms);
-        gz.Dispose();
-        var data = ms.ToArray();
         var lines = new List<int>(1 << 20);
-        int start = 0;
-        for (int i = 0; i < data.Length; i++)
-        {
-            if (data[i] != (byte)'\n') continue;
-            if (i > start) lines.Add(start);
-            start = i + 1;
-        }
-        if (start < data.Length) lines.Add(start);
+        byte[] data;
+        using (stream) data = WordTable.ReadTsv(stream, lines);
         return (data, lines.ToArray());
     }
 

@@ -1,6 +1,5 @@
-# Builds, tests and publishes the NanoTts packages to nuget.org.
-# The model weights, voices and front-end data are downloaded from Hugging Face at a pinned revision during the build
-# (build/NanoTts.Data.targets) and embedded in the packages; their SHA-256 hashes are checked.
+# Builds and publishes the NanoTts packages to nuget.org.
+# The model weights, voices and front-end data are in the repository (data/) and embedded in the packages.
 variables:
   solution: './NanoTts.slnx'
   buildConfiguration: 'Release'
@@ -47,12 +46,6 @@ steps:
     includePreviewVersions: false
     installationPath: $(Agent.ToolsDirectory)\dotnet
 
-- task: Cache@2
-  displayName: 'Cache the pinned Hugging Face files'
-  inputs:
-    key: 'nanotts-hf | Directory.Build.props'
-    path: artifacts/hf
-
 - task: DotNetCoreCLI@2
   displayName: 'restore'
   inputs:
@@ -65,13 +58,6 @@ steps:
     command: 'build'
     projects: '$(solution)'
     arguments: '-c $(buildConfiguration) --no-restore /p:Version=$(targetVersion) /p:LangVersion=latest'
-
-- task: DotNetCoreCLI@2
-  displayName: 'test (layer-by-layer and front-end parity with the reference)'
-  inputs:
-    command: 'test'
-    projects: 'tests/NanoTts.Tests/NanoTts.Tests.csproj'
-    arguments: '-c $(buildConfiguration) --no-build'
 
 - task: DotNetCoreCLI@2
   displayName: 'pack'

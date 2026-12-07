@@ -3,7 +3,8 @@ checked layer by layer. Usage:
 
     python dump_model.py <folder with nano_tts.py, config.json, nano-tts.safetensors, voices.safetensors, frontend/> <out dir>
 
-Writes <out>/<case>.safetensors per case. Every layer's input is the reference's own previous output, so the C# tests
+Writes <out>/<case>.safetensors per case. The committed fixtures were made from a folder prepared by widen_data.py, so
+the reference runs on the same float16 weights as the packages. Every layer's input is the reference's own previous output, so the C# tests
 can feed it in and compare each layer on its own.
 """
 import json

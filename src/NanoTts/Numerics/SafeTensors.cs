@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Numerics.Tensors;
+using System.Runtime.Intrinsics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 
@@ -26,7 +28,11 @@ public sealed class TensorData
 }
 
 /// <summary>Reads the safetensors format (https://huggingface.co/docs/safetensors): an 8-byte header length, a JSON header,
-/// then the raw little-endian tensor bytes. Only F32 tensors are needed by this model; F16/BF16 are widened.</summary>
+/// then the raw little-endian tensor bytes. F32 tensors are read as they are; F16 (how the packages store their weights)
+/// and BF16 are widened to float32 on load.</summary>
+/// <remarks>The packages' files also say in their metadata ("nanotts.layout") how their F16 tensors are laid out to
+/// compress better: "planar" (all high bytes, then all low bytes) and "rowdelta" (each row after the first holds its
+/// difference from the previous row, as 16-bit integers mod 2^16). Both are undone on load.</remarks>
 public static class SafeTensors
 {
     public static Dictionary<string, TensorData> Load(Stream stream)
@@ -39,9 +45,20 @@ public static class SafeTensors
         stream.ReadExactly(header);
         using var doc = JsonDocument.Parse(header);
         var entries = new List<(string Name, string Dtype, int[] Shape, long Begin, long End)>();
+        bool planar = false, rowDelta = false;
         foreach (var p in doc.RootElement.EnumerateObject())
         {
-            if (p.Name == "__metadata__") continue;
+            if (p.Name == "__metadata__")
+            {
+                if (p.Value.TryGetProperty(LayoutKey, out var layout))
+                    foreach (var part in (layout.GetString() ?? "").Split(','))
+                    {
+                        if (part == "planar") planar = true;
+                        else if (part == "rowdelta") rowDelta = true;
+                        else if (part.Length > 0) throw new NotSupportedException($"Tensor layout '{part}'.");
+                    }
+                continue;
+            }
             var shape = p.Value.GetProperty("shape").EnumerateArray().Select(x => x.GetInt32()).ToArray();
             var off = p.Value.GetProperty("data_offsets");
             entries.Add((p.Name, p.Value.GetProperty("dtype").GetString()!, shape, off[0].GetInt64(), off[1].GetInt64()));
@@ -74,11 +91,25 @@ public static class SafeTensors
                     if (bytes != count * 2) throw new InvalidDataException($"Bad size for {e.Name}.");
                     if (scratch is null || scratch.Length < bytes) scratch = new byte[bytes];
                     stream.ReadExactly(scratch.AsSpan(0, bytes));
-                    for (int i = 0; i < count; i++)
+                    var bits = MemoryMarshal.Cast<byte, ushort>(scratch.AsSpan(0, bytes));
+                    if (e.Dtype == "F16" && planar)
                     {
-                        ushort v = BinaryPrimitives.ReadUInt16LittleEndian(scratch.AsSpan(2 * i));
-                        data[i] = e.Dtype == "F16" ? (float)BitConverter.UInt16BitsToHalf(v) : BitConverter.Int32BitsToSingle(v << 16);
+                        // high bytes then low bytes → 16-bit values, through the float array's memory
+                        var joined = MemoryMarshal.Cast<float, ushort>(data.AsSpan())[..count];
+                        Interleave(scratch.AsSpan(0, count), scratch.AsSpan(count, count), joined);
+                        joined.CopyTo(bits);
                     }
+                    else if (!BitConverter.IsLittleEndian) BinaryPrimitives.ReverseEndianness(bits, bits);
+                    if (e.Dtype == "F16" && rowDelta && e.Shape.Length >= 2)
+                    {
+                        int row = count / e.Shape[0];
+                        for (int r = 1; r < e.Shape[0]; r++)
+                            TensorPrimitives.Add(bits.Slice((r - 1) * row, row), bits.Slice(r * row, row), bits.Slice(r * row, row));
+                    }
+                    if (e.Dtype == "F16")
+                        TensorPrimitives.ConvertToSingle(MemoryMarshal.Cast<ushort, Half>(bits), data); // SIMD widening
+                    else
+                        for (int i = 0; i < count; i++) data[i] = BitConverter.Int32BitsToSingle(bits[i] << 16);
                     break;
                 default:
                     throw new NotSupportedException($"dtype {e.Dtype} of {e.Name}");
@@ -87,6 +118,27 @@ public static class SafeTensors
             pos = e.End;
         }
         return result;
+    }
+
+    /// <summary>The metadata key naming the F16 layout (see the remarks).</summary>
+    public const string LayoutKey = "nanotts.layout";
+
+    /// <summary>dest[i] = hi[i] &lt;&lt; 8 | lo[i], 16 at a time.</summary>
+    private static void Interleave(ReadOnlySpan<byte> hi, ReadOnlySpan<byte> lo, Span<ushort> dest)
+    {
+        int i = 0;
+        if (Vector128.IsHardwareAccelerated)
+            for (; i + 16 <= dest.Length; i += 16)
+            {
+                // little-endian ushort = (low byte, high byte): unpack lo/hi pairs
+                var h = Vector128.Create(hi.Slice(i, 16));
+                var l = Vector128.Create(lo.Slice(i, 16));
+                var (h0, h1) = Vector128.Widen(h);
+                var (l0, l1) = Vector128.Widen(l);
+                ((h0 << 8) | l0).CopyTo(dest.Slice(i, 8));
+                ((h1 << 8) | l1).CopyTo(dest.Slice(i + 8, 8));
+            }
+        for (; i < dest.Length; i++) dest[i] = (ushort)(hi[i] << 8 | lo[i]);
     }
 
     public static Dictionary<string, TensorData> Load(string path)

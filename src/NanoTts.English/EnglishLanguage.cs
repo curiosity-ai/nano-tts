@@ -13,11 +13,11 @@ internal sealed class SharedEnglishData
     private SharedEnglishData()
     {
         var asm = typeof(SharedEnglishData).Assembly;
-        using (var tok = Open(asm, "NanoTts.English.tokenizer.json")) Tokenizer = new SpacyTokenizer(tok);
+        using (var tok = Open(asm, "NanoTts.English.tokenizer.json.br")) Tokenizer = new SpacyTokenizer(tok);
         using (var meta = Open(asm, "NanoTts.English.tagger.json"))
-        using (var w = Open(asm, "NanoTts.English.tagger.safetensors"))
+        using (var w = Open(asm, "NanoTts.English.tagger.safetensors.br"))
             Tagger = new SpacyTagger(meta, w, Tokenizer);
-        using (var g = Open(asm, "NanoTts.English.g2p.safetensors")) Guesser = new Guesser(g);
+        using (var g = Open(asm, "NanoTts.English.g2p.safetensors.br")) Guesser = new Guesser(g);
     }
 
     private static readonly Lazy<SharedEnglishData> Instance = new(() => new SharedEnglishData());
@@ -37,9 +37,11 @@ public sealed class EnglishLanguage : ILanguage
     private readonly Lazy<IReadOnlyDictionary<string, Voice>> _voices;
 
     /// <param name="british">British rather than American English.</param>
-    /// <param name="lexicon">Opens misaki's lexicon for the accent (lexicon-{us,gb}.tsv.gz).</param>
-    /// <param name="espeak">Opens espeak-ng's precomputed pronunciations (espeak-{us,gb}.tsv.gz), or null to go without.</param>
-    /// <param name="voices">Opens a safetensors file of the accent's voices.</param>
+    /// <param name="lexicon">Opens misaki's lexicon for the accent: upstream's lexicon-{us,gb}.tsv.gz (gzipped or not) or
+    /// the packages' front-coded word table.</param>
+    /// <param name="espeak">Opens espeak-ng's precomputed pronunciations (espeak-{us,gb}.tsv.gz, or a word table), or null
+    /// to go without.</param>
+    /// <param name="voices">Opens a safetensors file of the accent's voices (decompressed, if the file is compressed).</param>
     public EnglishLanguage(bool british, Func<Stream> lexicon, Func<Stream>? espeak, Func<Stream> voices, string defaultVoice)
     {
         ArgumentNullException.ThrowIfNull(lexicon);

@@ -1,4 +1,3 @@
-using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -28,12 +27,13 @@ internal sealed partial class Lexicon
     // a value is a string, or a Dictionary<string, string?> of phonemes by tag (with "DEFAULT")
     private readonly Dictionary<string, object> _golds, _silvers;
 
-    public Lexicon(bool british, Stream lexiconTsvGz)
+    /// <param name="lexicon">misaki's lexicon as a word table ("tier\tword\tphonemes" lines; see <see cref="WordTable"/>).</param>
+    public Lexicon(bool british, Stream lexicon)
     {
         _british = british;
         var g = new Dictionary<string, object>(200_000, StringComparer.Ordinal);
         var s = new Dictionary<string, object>(200_000, StringComparer.Ordinal);
-        using var r = new StreamReader(new GZipStream(lexiconTsvGz, CompressionMode.Decompress), Encoding.UTF8);
+        using var r = new StreamReader(new MemoryStream(WordTable.ReadTsv(lexicon)), Encoding.UTF8);
         string? line;
         while ((line = r.ReadLine()) is not null)
         {
