@@ -13,6 +13,7 @@
   </Folder>
   <Folder Name="/samples/">
     <Project Path="samples/NanoTts.Cli/NanoTts.Cli.csproj" />
+    <Project Path="samples/NanoTts.Server/NanoTts.Server.csproj" />
   </Folder>
   <Folder Name="/build/">
     <File Path="Directory.Build.props" />

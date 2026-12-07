@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <PropertyGroup>
+    <!-- the web SDK's defaults; the repository's InvariantGlobalization applies too -->
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\NanoTts.English.US\NanoTts.English.US.csproj" />
+    <ProjectReference Include="..\..\src\NanoTts.English.GB\NanoTts.English.GB.csproj" />
+  </ItemGroup>
+</Project>

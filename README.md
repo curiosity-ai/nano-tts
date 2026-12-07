@@ -90,6 +90,59 @@ af_river, af_sarah, af_sky, am_adam, am_echo, am_eric, am_fenrir, am_liam, am_mi
 
 British (`NanoTts.English.GB`): bf_emma (default), bf_alice, bf_isabella, bf_lily, bm_daniel, bm_fable, bm_george, bm_lewis.
 
+## Audio formats
+
+`NanoTts.Audio` encodes float samples into an `IBufferWriter<byte>` (an `ArrayBufferWriter`, or ASP.NET Core's
+`Response.BodyWriter`) one block at a time, so audio can be sent while it is still being rendered:
+
+| Encoder | Content type | Notes |
+|---|---|---|
+| `Pcm16Encoder` | `application/octet-stream` | raw 16-bit little-endian samples (SIMD conversion); what Web Audio wants |
+| `WavEncoder` | `audio/wav` | PCM16 WAV; with no length given, the header's sizes are 0xFFFFFFFF, which players read as "until the end of the stream" |
+| `OggOpusEncoder` | `audio/ogg; codecs=opus` | Ogg Opus (RFC 7845) in pure C# through [Concentus](https://github.com/lostromb/concentus); 32 kbit/s by default, ~12× smaller than PCM; one Ogg page per `Encode` call so each block can be flushed at once |
+
+```csharp
+using NanoTts.Audio;
+
+using var encoder = AudioEncoder.Create("opus", tts.SampleRate);   // "wav", "pcm" or "opus"
+encoder.WriteHeader(output);
+foreach (var block in tts.StreamBlocks(text, "af_heart"))
+    encoder.Encode(block.Span, output);                             // then flush output
+encoder.Complete(output);
+
+encoder.EncodeAll(audio, fileStream);                              // a whole clip at once
+```
+
+Opus costs CPU: on 15.9 s of speech, encoding at the default complexity 3 takes ~115 ms, about as long as rendering it
+(complexity 10: ~280 ms; 0: ~35 ms, audibly worse). PCM16 and WAV take well under a millisecond. Use Opus when the
+bandwidth matters (the internet, mobile), PCM on a LAN. `Wav.Write` and the CLI's output extension (`.wav`, `.opus`,
+`.pcm`) use the same encoders.
+
+## Streaming to a browser
+
+There is no single "audio streaming standard" for this; the two usual shapes, both in
+[`samples/NanoTts.Server`](samples/NanoTts.Server) (ASP.NET Core, minimal API, with a test page):
+
+* **Progressive HTTP** — `GET /api/speak?text=…&voice=af_heart&speed=1&format=opus|wav|pcm` returns the audio as a
+  chunked response, flushed after every block. Point an `<audio>` element at the URL and the browser decodes and buffers
+  it; nothing else is needed on the client, and it caches, seeks and works through any proxy (send
+  `X-Accel-Buffering: no` / disable response buffering on the way). The server sends the first Opus page ~75 ms after the
+  request, but the media element itself waits for half a second or so of audio before it starts playing.
+* **WebSocket + AudioWorklet** — `/ws` takes `{"type":"speak","id":1,"text":"…","voice":"…","speed":1}` and answers
+  `{"type":"start","sampleRate":24000}`, then for each chunk `{"type":"chunk","index","text","phonemes","sample"}`
+  followed by binary messages of 16-bit PCM, then `{"type":"end","samples"}`. A new `speak` or `{"type":"cancel"}`
+  stops the current one. The page's `pcm-player.js` worklet queues the blocks in an `AudioContext` created at 24 kHz,
+  so playback starts as soon as the first block lands (~130 ms after the click on a warm server, for a 510-phoneme first
+  chunk), and the chunk events give live captions. Use this for conversational and low-latency uses.
+
+```
+dotnet run -c Release --project samples/NanoTts.Server     # then open the printed URL
+```
+
+The server renders on request threads behind a semaphore of one stream per core (synthesis is CPU-bound), stops
+rendering when the client disconnects (`RequestAborted`), and warms the model up at start-up. Browsers only start
+audio after a user gesture, hence the page's Speak buttons.
+
 ## Performance
 
 One thread of an Intel Xeon at 2.3 GHz (AVX-512), .NET 11, BenchmarkDotNet
@@ -144,4 +197,4 @@ builds, tests and publishes the four packages with a CalVer version.
 ## License
 
 Apache-2.0, as the model and Kokoro. The packages embed data under other licences (spaCy: MIT; espeak-ng-computed
-pronunciations; Unicode data): see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+pronunciations; Unicode data), and NanoTts depends on Concentus (BSD 3-clause, libopus): see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

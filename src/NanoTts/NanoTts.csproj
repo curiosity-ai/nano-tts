@@ -10,6 +10,7 @@
 
   <ItemGroup>
     <PackageReference Include="System.Numerics.Tensors" Version="11.0.0" />
+    <PackageReference Include="Concentus" Version="2.2.3" />
   </ItemGroup>
 
   <ItemGroup>
